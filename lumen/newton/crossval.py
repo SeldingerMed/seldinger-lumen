@@ -93,12 +93,15 @@ def crossval_hgo_stress(params: HGOParams | None = None):
     return max(errs)
 
 
-def crossval_penetration_free(R=2.0, force=400.0):
+def crossval_penetration_free(R=2.0, force=1000.0):
     """Accurate vs fast tier under the SAME contact load: the accurate-tier IPC
     reference is penetration-free (every device surface stays inside the wall),
     while the compliant fast tier allows penetration ≤ d_hat by design. Returns
     both peak surface-overlap values. Requires only numpy for the accurate side;
-    the fast side needs warp+newton (callers skip if absent)."""
+    the fast side needs warp+newton (callers skip if absent).
+
+    The default load is one at which the fast tier's compliant barrier gives way
+    (about 0.14 mm of overlap); at 400 per body it holds the wire without overlap."""
     from lumen.accurate.ipc import IPCTubeReference, IPCParams
     M, n = 40, 11
     cl = np.stack([np.zeros(M), np.zeros(M), np.linspace(0, 80, M)], axis=1)
