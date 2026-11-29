@@ -37,10 +37,39 @@ def test_the_microwire_tip_buckles_like_real_neuro_microwires():
     assert 0.5 < row["lumen"] / GRAM_FORCE_N < 1.5                     # about 1 gf
 
 
+def test_the_microwire_stiffens_back_from_the_tip_like_real_ones():
+    from lumen.envs.tree_nav import WIRE_GRADE
+
+    row = _row(wire_sheet("micro"), "three_point_10mm_1mm_n")
+    assert row["basis"] == "fitted" and row["within_published_range"] is True
+    assert row["lumen"] == pytest.approx(0.04, rel=1e-6)          # bottom of 0.04-0.07 N
+    assert wire_sheet("micro")["bend_grade"] == {"factor": 2.5, "soft_mm": 10.0, "full_mm": 30.0}
+    assert "0.035" not in WIRE_GRADE and wire_sheet("0.035")["bend_grade"] is None
+
+
+def test_the_graded_wire_stiffens_joint_by_joint():
+    pytest.importorskip("warp")
+    pytest.importorskip("newton")
+    from lumen.newton.sim import NewtonGuidewireSim
+
+    pts = np.stack([np.zeros(16), np.zeros(16), np.arange(16) * 2.0], axis=1)    # tip last
+    vessel = np.stack([np.zeros(40), np.zeros(40), np.arange(40) * 1.0 - 5.0], axis=1)
+    sim = NewtonGuidewireSim(vessel, 3.0, pts, bend_stiffness=50.0, device="cpu",
+                             bend_grade=(2.5, 10.0, 30.0))
+    m = sim.model
+    child = m.joint_child.numpy()
+    ke = m.joint_target_ke.numpy()[m.joint_qd_start.numpy()[:m.joint_count] + 1]
+    assert len(child) == 14
+    for j, c in enumerate(child):
+        d = 30.0 - 2.0 * (int(c) - sim.bodies[0])          # joint c sits at point c, 2c mm up
+        want = 50.0 * (1.0 + 1.5 * min(max((d - 10.0) / 20.0, 0.0), 1.0))
+        assert ke[j] == pytest.approx(want), (j, d)
+    with pytest.raises(ValueError, match="bend_grade"):
+        NewtonGuidewireSim(vessel, 3.0, pts, device="cpu", bend_grade=(2.5, 30.0, 10.0))
+
+
 def test_the_sheet_reports_where_lumen_misses_the_data():
     sheet = wire_sheet("micro")
-    # stiffer 20-40 mm back than the uniform simulated wire
-    assert _row(sheet, "three_point_10mm_1mm_n")["within_published_range"] is False
     for quantity in ("torque_out_deg_at_360_in", "insertion_force_n"):
         assert _row(sheet, quantity)["basis"] == "model limit"
         assert _row(sheet, quantity)["within_published_range"] is False

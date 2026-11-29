@@ -5,7 +5,8 @@ import pytest
 
 from lumen.assets import procedural
 from lumen.core import VascularTree
-from lumen.envs.tree_nav import _HAS_GYM, WIRES, TreeNavEnv, _route_polyline, pick_wire
+from lumen.envs.tree_nav import (_HAS_GYM, WIRE_GRADE, WIRES, TreeNavEnv, _route_polyline,
+                                 pick_wire)
 
 
 # ---- route graph helpers (pure numpy) ----------------------------------------
@@ -290,7 +291,9 @@ def test_a_route_of_wide_vessels_is_navigated_on_a_0035_wire():
     assert _bend_stiffnesses(wide) == {WIRES["0.035"][1]}
     narrow = TreeNavEnv(procedural.straight_tube(60.0, 2.0), device="cpu", wire="auto")
     assert narrow.wire == "micro" and narrow.device_radius_mm == WIRES["micro"][0]
-    assert _bend_stiffnesses(narrow) == {WIRES["micro"][1]}
+    micro = _bend_stiffnesses(narrow)              # tip stiffness, rising back from the tip
+    assert min(micro) == WIRES["micro"][1] and WIRES["micro"][1] < max(micro) <= (
+        WIRES["micro"][1] * WIRE_GRADE["micro"][0])
     # one narrow vessel on the route is enough for the microwire
     tree = VascularTree(procedural.bifurcation(radius=4.0))
     assert pick_wire(tree, tree.route("left_out", tree.edges[0].node_a)) == "0.035"
