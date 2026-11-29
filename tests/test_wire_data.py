@@ -62,12 +62,28 @@ def test_the_graded_wire_stiffens_joint_by_joint():
     child = m.joint_child.numpy()
     ke = m.joint_target_ke.numpy()[m.joint_qd_start.numpy()[:m.joint_count] + 1]
     assert len(child) == 14
+    # a cable joint has two DOFs, one linear (stretch) and one angular (bend/twist; Newton's
+    # add_joint_cable): the stretch DOF keeps its stiffness, the angular one is graded
+    starts = m.joint_qd_start.numpy()
+    assert (np.diff(starts) == 2).all() and m.joint_dof_count == 2 * len(child)
+    assert (m.joint_target_ke.numpy()[starts[:m.joint_count]] == 1.0e4).all()
     for j, c in enumerate(child):
         d = 30.0 - 2.0 * (int(c) - sim.bodies[0])          # joint c sits at point c, 2c mm up
         want = 50.0 * (1.0 + 1.5 * min(max((d - 10.0) / 20.0, 0.0), 1.0))
         assert ke[j] == pytest.approx(want), (j, d)
     with pytest.raises(ValueError, match="bend_grade"):
         NewtonGuidewireSim(vessel, 3.0, pts, device="cpu", bend_grade=(2.5, 30.0, 10.0))
+
+
+def test_the_sheet_measures_the_wire_the_environment_simulates():
+    pytest.importorskip("warp")
+    pytest.importorskip("newton")
+    from lumen.assets import procedural
+    from lumen.envs.tree_nav import TreeNavEnv
+    from lumen.wire_data import SIMULATED_MM
+
+    env = TreeNavEnv(procedural.straight_tube(80.0, 2.0), device="cpu")
+    assert (env.wire_nodes - 1) * WIRE_SEG_MM == SIMULATED_MM
 
 
 def test_the_sheet_reports_where_lumen_misses_the_data():
