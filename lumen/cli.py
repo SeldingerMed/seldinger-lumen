@@ -45,6 +45,8 @@ def _command_table():
         "view": ("Look at anatomy in 3D and as a C-arm would see it; record and replay runs.",
                  view_main),
         "cases": ("List the real anatomy that ships with Lumen and its credits.", cases_main),
+        "wires": ("Show Lumen's guidewires next to published measurements of real ones.",
+                  wires_main),
     }
 
 
@@ -65,6 +67,24 @@ def main(argv=None) -> None:
         commands[argv[0]][1](argv[1:], prog=f"lumen {argv[0]}")
         return
     parser.parse_args(argv)
+
+
+def wires_main(argv=None, prog=None) -> None:
+    from lumen.envs.tree_nav import WIRES
+    from lumen.wire_data import format_sheet, wire_sheet
+
+    parser = argparse.ArgumentParser(
+        prog=prog, description="Show Lumen's guidewires next to published measurements of real "
+                               "ones: what was fitted, what is predicted, and what the model "
+                               "leaves out.")
+    parser.add_argument("wire", nargs="?", choices=sorted(WIRES))
+    parser.add_argument("--json", action="store_true", help="Print the sheets as JSON.")
+    args = parser.parse_args(argv)
+    sheets = [wire_sheet(w) for w in ([args.wire] if args.wire else sorted(WIRES))]
+    if args.json:
+        print(json.dumps(sheets, indent=2))
+    else:
+        print("\n\n".join(format_sheet(s) for s in sheets))
 
 
 def hardware_main(argv=None, prog=None) -> None:
