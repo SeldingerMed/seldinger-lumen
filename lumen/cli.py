@@ -47,6 +47,7 @@ def _command_table():
         "cases": ("List the real anatomy that ships with Lumen and its credits.", cases_main),
         "wires": ("Show Lumen's guidewires next to published measurements of real ones.",
                   wires_main),
+        "agent": ("Plug an agent or a frontier model into Lumen and benchmark it.", agent_main),
     }
 
 
@@ -67,6 +68,90 @@ def main(argv=None) -> None:
         commands[argv[0]][1](argv[1:], prog=f"lumen {argv[0]}")
         return
     parser.parse_args(argv)
+
+
+def agent_main(argv=None, prog=None) -> None:
+    from lumen.agent import suite
+
+    parser = argparse.ArgumentParser(
+        prog=prog, description="Agents drive the wire through tools and watch it on "
+                               "fluoroscopy; the simulator judges the result.")
+    sub = parser.add_subparsers(dest="action", required=True)
+    sub.add_parser("tasks", help="List the benchmark tasks.")
+    run = sub.add_parser("run", help="Run a model (or the scripted reference) on the tasks.")
+    run.add_argument("--model", required=True,
+                     help="Model id at the endpoint, e.g. anthropic/claude-opus-5.5, or "
+                          "'scripted' for the privileged scripted reference.")
+    run.add_argument("--budget-usd", type=float,
+                     help="Hard spending cap for the whole run (required for models).")
+    run.add_argument("--base-url", default=None,
+                     help="OpenAI-compatible endpoint (default OpenRouter).")
+    run.add_argument("--api-key-env", default="OPENROUTER_API_KEY",
+                     help="Environment variable holding the API key.")
+    run.add_argument("--price", nargs=2, type=float, metavar=("PROMPT", "COMPLETION"),
+                     help="USD per million tokens, for endpoints that do not report cost.")
+    run.add_argument("--tasks", nargs="+", help="Task names (default: the whole suite).")
+    run.add_argument("--keep-images", type=int, default=2)
+    run.add_argument("--out", required=True, help="Folder for the episode files.")
+    mcp = sub.add_parser("mcp", help="Serve Lumen to an MCP client over stdio.")
+    mcp.add_argument("--out", help="Save each finished attempt here.")
+    mcp.add_argument("--agent", default="mcp client", help="Name recorded on episodes.")
+    ver = sub.add_parser("verify", help="Replay saved episodes without their agent.")
+    ver.add_argument("episodes", nargs="+")
+    brd = sub.add_parser("board", help="Score a folder of episodes.")
+    brd.add_argument("folder")
+    brd.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+
+    if args.action == "tasks":
+        for t in suite.SUITE:
+            print(f"{t.name:22s} {t.tier:7s} {t.target} ({t.case})")
+    elif args.action == "run":
+        tasks = [suite.task(n) for n in args.tasks] if args.tasks else list(suite.SUITE)
+        os.makedirs(args.out, exist_ok=True)
+        if args.model == "scripted":
+            for t in tasks:
+                ep = suite.run_scripted(t)
+                path = os.path.join(args.out, f"scripted--{t.name}.json")
+                with open(path, "w") as fh:
+                    json.dump(ep, fh)
+                print(f"{t.name}: {ep['outcome']['ended_by']}, progress "
+                      f"{ep['outcome']['progress']:.2f}")
+            return
+        from lumen.agent.openai_runner import OPENROUTER, Prices, http_transport, run_suite
+
+        if args.budget_usd is None or args.budget_usd <= 0:
+            parser.error("a model run needs a positive --budget-usd")
+        key = os.environ.get(args.api_key_env)
+        if not key:
+            parser.error(f"set {args.api_key_env} to the endpoint's API key")
+        post = http_transport(args.base_url or OPENROUTER, key)
+        prices = Prices(*args.price) if args.price else None
+        eps = run_suite(tasks, args.model, post, budget_usd=args.budget_usd, out_dir=args.out,
+                        prices=prices, keep_images=args.keep_images)
+        for ep in eps:
+            o = ep["outcome"]
+            print(f"{ep['task']}: {o['ended_by']}, progress {o['progress']:.2f}, "
+                  f"${ep['usage']['cost_usd']:.3f}")
+        print(f"spent ${sum(e['usage']['cost_usd'] for e in eps):.2f} of "
+              f"${args.budget_usd:.2f}; {len(eps)} of {len(tasks)} tasks attempted")
+    elif args.action == "mcp":
+        from lumen.agent.mcp import Server, serve
+
+        serve(Server(agent=args.agent, out_dir=args.out))
+    elif args.action == "verify":
+        bad = 0
+        for path in args.episodes:
+            with open(path) as fh:
+                ep = json.load(fh)
+            res = suite.verify(ep)
+            bad += not res["ok"]
+            print(f"{path}: {'verified' if res['ok'] else 'FAILED ' + '; '.join(res['errors'])}")
+        if bad:
+            raise SystemExit(1)
+    else:
+        rows = suite.score(suite.load_episodes(args.folder))
+        print(json.dumps(rows, indent=2) if args.json else suite.board(rows))
 
 
 def wires_main(argv=None, prog=None) -> None:

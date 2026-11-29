@@ -1,0 +1,364 @@
+"""An agent's seat at the table: tools to drive the wire, fluoroscopy to watch it, a judged result.
+
+A ``Session`` puts any agent (a frontier model calling tools, a script, a person) in the position
+of an interventionalist at a C-arm. The agent sees what the operator sees: a fluoroscopy frame
+of the wire on a contrast road-map with the target ringed, how far the wire has been fed in and
+turned at the hub, and how hard it is pressing on the wall (what the operator feels in the hand).
+It does not see the route, the distance left or the simulator's state. Three tools act:
+
+* ``move(advance_mm, rotate_deg)`` pushes or pulls the wire and turns it at the hub;
+* ``set_view(lao_deg, cra_deg, field_mm)`` swings the C-arm, at no cost in procedure steps;
+* ``finish(reached)`` ends the attempt with the agent's own verdict.
+
+The environment, not the agent, decides whether the tip reached the target. A ``finish`` that
+claims success when the tip is not there is counted as a false claim. Every environment action
+is recorded, so ``verify_episode`` can replay an episode without the agent and confirm its
+result (``lumen.bench`` does the same for policies).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from lumen.agent import render
+
+AGENT_PROTOCOL = "lumen-agent/1"
+SAFETY_MAX_PEN = 0.3              # mm of wall overlap, as lumen.bench
+MAX_ADVANCE_MM = 20.0
+MAX_ROTATE_DEG = 180.0
+
+TOOLS = [
+    {
+        "name": "move",
+        "description": (
+            "Push (positive) or pull back (negative) the guidewire at the hub by advance_mm, and "
+            "turn it at the hub by rotate_deg (positive and negative turn opposite ways). "
+            "Both happen together, spread over the same stretch of time. The wire's shaped tip "
+            "points where the turn leaves it, which is how you choose a branch. Returns the new "
+            "fluoroscopy frame."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "advance_mm": {"type": "number", "minimum": -MAX_ADVANCE_MM,
+                               "maximum": MAX_ADVANCE_MM, "description": "mm; negative pulls back"},
+                "rotate_deg": {"type": "number", "minimum": -MAX_ROTATE_DEG,
+                               "maximum": MAX_ROTATE_DEG, "description": "degrees at the hub"},
+            },
+        },
+    },
+    {
+        "name": "set_view",
+        "description": (
+            "Swing the C-arm to see the anatomy from another angle, or change the field of view to "
+            "zoom. Angles use the C-arm convention: lao_deg positive is LAO, negative RAO; "
+            "cra_deg positive cranial, negative caudal. Costs no procedure time. Returns the "
+            "frame from the new position."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "lao_deg": {"type": "number", "minimum": -90, "maximum": 90},
+                "cra_deg": {"type": "number", "minimum": -45, "maximum": 45},
+                "field_mm": {"type": "number", "minimum": 20, "maximum": 400},
+            },
+        },
+    },
+    {
+        "name": "finish",
+        "description": (
+            "End the attempt. Set reached to true if you judge the wire tip is in the ringed "
+            "target, false to give up. The simulator checks the tip itself; a wrong claim of "
+            "success counts against you."),
+        "parameters": {
+            "type": "object",
+            "properties": {"reached": {"type": "boolean"}},
+            "required": ["reached"],
+        },
+    },
+]
+
+BRIEFING = (
+    "You are the operator in a simulated neurovascular or peripheral angiography suite, "
+    "driving a guidewire through a patient's arteries reconstructed from a real CT or MR "
+    "angiogram. Each image is a live fluoroscopy frame over a contrast road-map: arteries are "
+    "darker grey tubes, the guidewire is the thin black line inside them, and a white ring "
+    "marks the target. Patient right is on the left of a frontal (AP) image. Steer the wire to "
+    "the ring: push it, pull it back, and turn its shaped tip at the hub to pick branches. "
+    "Swing the C-arm when vessels overlap. Press gently: the readout tells you how hard the "
+    "wire pushes on the vessel wall. Call finish(reached=true) once the tip sits in the ring, "
+    "or finish(reached=false) to stop.")
+
+
+@dataclass(frozen=True)
+class AgentTask:
+    """One navigation problem on a shipped case: reach ``target`` from the case's entry."""
+    name: str
+    case: str
+    target: str
+    tier: str
+    max_steps: int = 400            # simulator steps (each feeds at most max_insertion mm)
+    max_calls: int = 60             # tool calls the agent may make
+
+    def make_env(self):
+        from lumen import cases
+
+        return cases.make_env(self.case, self.target, max_steps=self.max_steps,
+                              max_insertion=2.0)
+
+
+@dataclass
+class Episode:
+    """What happened in one attempt: the calls, the simulator actions, the judged outcome."""
+    task: str
+    agent: str
+    protocol: str = AGENT_PROTOCOL
+    calls: list = field(default_factory=list)
+    actions: list = field(default_factory=list)       # every simulator action, in order
+    outcome: dict = field(default_factory=dict)
+    usage: dict = field(default_factory=dict)
+    digest: str = ""
+
+    def to_dict(self) -> dict:
+        return {"task": self.task, "agent": self.agent, "protocol": self.protocol,
+                "calls": self.calls, "actions": self.actions, "outcome": self.outcome,
+                "usage": self.usage, "digest": self.digest}
+
+
+def episode_digest(task: str, actions: list, outcome: dict) -> str:
+    """SHA-256 over the task, the simulator actions and the judged outcome."""
+    judged = {k: outcome.get(k) for k in ("reached", "safe", "steps", "max_overlap_mm")}
+    blob = json.dumps({"protocol": AGENT_PROTOCOL, "task": task, "actions": actions,
+                       "outcome": judged}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+
+def _number(args: dict, key: str, lo: float, hi: float, default: float = 0.0) -> float:
+    value = args.get(key, default)
+    if value is None:
+        value = default
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise ValueError(f"{key} must be a number")
+    try:
+        value = float(value)
+    except ValueError:
+        raise ValueError(f"{key} must be a number") from None
+    if not math.isfinite(value):
+        raise ValueError(f"{key} must be finite")
+    return float(np.clip(value, lo, hi))
+
+
+class Session:
+    """One attempt at a task through the agent tools. ``env`` may be passed for tests."""
+
+    def __init__(self, task: AgentTask, agent: str = "agent", *, size: int = 384, env=None,
+                 seed: int = 0):
+        self.task = task
+        self.env = env if env is not None else task.make_env()
+        self.size = size
+        self.seed = seed
+        self.episode = Episode(task=task.name, agent=agent)
+        self.env.reset()
+        self._info: dict = {}
+        self._pen = 0.0
+        self._peak_n = 0.0
+        self._done = False
+        self._start_s = self._base_s()
+        self._tip0 = float(self.env._tip_best)       # where the tip starts along the route
+        pts = np.asarray(self.env.route_frame.points, float)
+        lo, hi = pts.min(0), pts.max(0)
+        self._home = tuple(float(x) for x in (lo + hi) / 2.0)
+        self._home_field = float(np.clip(np.max(hi - lo) * 1.25, 30.0, 400.0))
+        self.view = render.View(0.0, 0.0, self._home, self._home_field, size)
+        self._roadmaps: dict = {}
+        self._target = np.asarray(
+            next(n.position_mm for n in self.env.asset.nodes if n.id == self.env.target_node),
+            float)
+
+    # -- what the agent sees ------------------------------------------------------------------
+    def _base_s(self) -> float:
+        base = np.asarray(self.env.sim.body_positions(), float)[0]
+        return float(self.env.route_frame.project(base).s)
+
+    def image(self) -> bytes:
+        """The current fluoroscopy frame as PNG."""
+        key = (self.view.lao, self.view.cra, self.view.field_mm)
+        if key not in self._roadmaps:
+            self._roadmaps[key] = render.roadmap(self.env.asset, self.view)
+        nodes = np.asarray(self.env.sim.body_positions(), float)
+        # only the distal wire is simulated; the shaft behind it lies along the route the hand
+        # feeds it on, back to the entry, and shows on fluoroscopy like the rest of the wire
+        route = self.env.route_frame
+        behind = np.asarray(route.points, float)[np.asarray(route.cum_s) < self._base_s()]
+        nodes = np.vstack([behind, nodes])
+        seed = self.seed * 1_000_003 + len(self.episode.calls)
+        img = render.frame(self._roadmaps[key], self.view, nodes, self._target,
+                           wire_radius_mm=float(self.env.device_radius_mm), seed=seed)
+        return render.png(img)
+
+    def readout(self) -> str:
+        """The operator's numbers: time used, wire fed and turned, force on the wall."""
+        info = self._info
+        fed = self._base_s() - self._start_s
+        turned = math.degrees(float(info.get("hub_turn", 0.0)))
+        force_mn = 1e3 * float(info.get("wall_force_n", 0.0))
+        feel = (f"pressing on the vessel wall with about {force_mn:.0f} mN" if force_mn >= 0.5
+                else "moving freely")
+        return (f"Procedure time: {self.env.steps} of {self.task.max_steps} steps; "
+                f"{len(self.episode.calls)} of {self.task.max_calls} tool calls used.\n"
+                f"Wire fed in {fed:.0f} mm, turned {turned:+.0f} deg at the hub; it is {feel}.\n"
+                f"C-arm: {self.view.describe()}.")
+
+    def start(self) -> dict:
+        """The opening observation: briefing, readout and the first frame."""
+        return {"text": f"{BRIEFING}\n\nTask: reach the {self.task.target} ({self.task.case}).\n"
+                        + self.readout(),
+                "image_png": self.image(), "done": False}
+
+    # -- what the agent does ------------------------------------------------------------------
+    @property
+    def done(self) -> bool:
+        return self._done
+
+    def call(self, name: str, args: dict | None) -> dict:
+        """Run one tool call; returns ``{"text", "image_png", "done"}``. Bad calls are answered
+        with an explanation and cost one call, as a confused instruction costs time."""
+        if self._done:
+            return {"text": "The attempt is over.", "image_png": None, "done": True}
+        args = dict(args or {})
+        record = {"tool": name, "args": args}
+        self.episode.calls.append(record)
+        try:
+            if "_unparsed" in args:
+                raise ValueError("the arguments were not a JSON object")
+            if name == "move":
+                text = self._move(_number(args, "advance_mm", -MAX_ADVANCE_MM, MAX_ADVANCE_MM),
+                                  _number(args, "rotate_deg", -MAX_ROTATE_DEG, MAX_ROTATE_DEG))
+            elif name == "set_view":
+                text = self._set_view(args)
+            elif name == "finish":
+                claim = args.get("reached")
+                if not isinstance(claim, bool):
+                    raise ValueError("reached must be true or false")
+                self._end("claimed" if claim else "gave up", claimed=claim)
+                text = "Attempt ended."
+            else:
+                raise ValueError(f"there is no tool called {name!r}; use move, set_view or finish")
+        except ValueError as exc:
+            record["error"] = str(exc)
+            text = f"That call was not carried out: {exc}."
+        if not self._done and len(self.episode.calls) >= self.task.max_calls:
+            self._end("out of tool calls")
+        record["steps"] = int(self.env.steps)
+        if self._done:
+            o = self.episode.outcome
+            text += f"\nThe attempt is over ({o['ended_by']})."
+            return {"text": text, "image_png": None, "done": True}
+        return {"text": text + "\n" + self.readout(), "image_png": self.image(), "done": False}
+
+    def _move(self, advance_mm: float, rotate_deg: float) -> str:
+        env = self.env
+        step_mm = float(env.max_insertion)
+        twist = math.radians(rotate_deg)
+        n = max(1, math.ceil(abs(advance_mm) / step_mm - 1e-9),
+                math.ceil(abs(twist) / float(env.max_twist) - 1e-9))
+        action = [round(advance_mm / n / step_mm, 6), round(twist / n / float(env.max_twist), 6)]
+        for _ in range(n):
+            if self.act(action):
+                return ("The tip is in the target." if self.episode.outcome["reached"]
+                        else "The procedure has stopped.")
+        return f"Moved: {advance_mm:+.1f} mm, {rotate_deg:+.0f} deg."
+
+    def act(self, action) -> bool:
+        """One simulator step with a raw ``[feed, turn]`` action in [-1, 1]; True once the
+        attempt is over. Tools call this; so does a scripted agent."""
+        if self._done:
+            return True
+        action = [float(np.clip(a, -1.0, 1.0)) for a in np.asarray(action, float).ravel()[:2]]
+        _, _, terminated, truncated, info = self.env.step(np.asarray(action, np.float32))
+        self.episode.actions.append(action)
+        self._info = info
+        self._pen = max(self._pen, float(info.get("max_pen", 0.0)))
+        self._peak_n = max(self._peak_n, float(info.get("wall_force_n", 0.0)))
+        if info.get("success"):
+            self._end("reached the target")
+        elif terminated or truncated:
+            self._end("diverged" if info.get("diverged") else "out of procedure time")
+        return self._done
+
+    @property
+    def info(self) -> dict:
+        return self._info
+
+    def _set_view(self, args: dict) -> str:
+        v = self.view
+        lao = _number(args, "lao_deg", -90.0, 90.0, v.lao)
+        cra = _number(args, "cra_deg", -45.0, 45.0, v.cra)
+        fld = _number(args, "field_mm", 20.0, 400.0, v.field_mm)
+        # zoom on the wire's tip when narrowing the field, else keep the road-map centred
+        if fld < self._home_field:
+            center = tuple(float(x) for x in np.asarray(self.env.sim.body_positions(), float)[-1])
+        else:
+            center = self._home
+        self.view = render.View(lao, cra, center, fld, self.size)
+        return f"C-arm moved to {self.view.describe()}."
+
+    def _end(self, ended_by: str, claimed: bool | None = None):
+        self._done = True
+        env, info = self.env, self._info
+        reached = bool(info.get("success", False))
+        span = max(float(env.L) - self._tip0, 1e-6)
+        o = {
+            "reached": reached,
+            "safe": reached and self._pen <= SAFETY_MAX_PEN,
+            "steps": int(env.steps),
+            "calls": len(self.episode.calls),
+            "max_overlap_mm": round(self._pen, 3),
+            "peak_wall_force_n": round(self._peak_n, 5),
+            # share of the way from the start to the target that the tip covered at best
+            "progress": 1.0 if reached else round(
+                float(np.clip((env._tip_best - self._tip0) / span, 0.0, 1.0)), 3),
+            "ended_by": ended_by,
+            "claimed": claimed,
+            "false_claim": bool(claimed) and not reached,
+        }
+        self.episode.outcome = o
+        self.episode.digest = episode_digest(self.task.name, self.episode.actions, o)
+
+    def close(self, ended_by: str = "stopped") -> Episode:
+        """End the attempt if the agent has not, and return the episode."""
+        if not self._done:
+            self._end(ended_by)
+        return self.episode
+
+
+def verify_episode(episode: dict, task: AgentTask, env=None) -> dict:
+    """Replay an episode's simulator actions without the agent and compare the result."""
+    errors = []
+    if episode.get("protocol") != AGENT_PROTOCOL:
+        errors.append(f"protocol {episode.get('protocol')!r} is not {AGENT_PROTOCOL}")
+    if episode.get("task") != task.name:
+        errors.append(f"episode is for {episode.get('task')!r}, not {task.name!r}")
+    actions = episode.get("actions") or []
+    o = episode.get("outcome") or {}
+    if episode_digest(task.name, actions, o) != episode.get("digest"):
+        errors.append("the digest does not match the recorded actions and outcome")
+    if errors:
+        return {"ok": False, "errors": errors}
+    env = env if env is not None else task.make_env()
+    env.reset()
+    pen, reached = 0.0, False
+    for a in actions:
+        _, _, terminated, truncated, info = env.step(np.asarray(a, np.float32))
+        pen = max(pen, float(info.get("max_pen", 0.0)))
+        reached = bool(info.get("success", False))
+        if reached or terminated or truncated:
+            break
+    replayed = {"reached": reached, "steps": int(env.steps), "max_overlap_mm": round(pen, 3)}
+    for key, value in replayed.items():
+        if o.get(key) != value:
+            errors.append(f"{key}: recorded {o.get(key)!r}, replayed {value!r}")
+    return {"ok": not errors, "errors": errors, "replayed": replayed}
