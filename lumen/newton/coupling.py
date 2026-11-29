@@ -49,4 +49,4 @@ def flow_drag_k(
     vq = v[env * n_s + i0] * (1.0 - frac) + v[env * n_s + i1] * frac
     f = drag_coeff * vq
     wp.atomic_add(body_f, body_ids[k],
-                  wp.spatial_vector(wp.vec3(0.0, 0.0, 0.0), f * tang[k]))
+                  wp.spatial_vector(f * tang[k], wp.vec3(0.0, 0.0, 0.0)))   # (force, torque)

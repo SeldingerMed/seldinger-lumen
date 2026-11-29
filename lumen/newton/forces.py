@@ -1,7 +1,8 @@
 """Small external-force helper for the Newton sim.
 
 `add_world_force` applies a constant world-frame force to a set of bodies (linear
-component of the `body_f` wrench, which Newton stores as ``(torque, force)``).
+component of the `body_f` wrench, which Newton stores as ``(force, torque)``:
+``spatial_top`` is the force, ``spatial_bottom`` the torque).
 Used by `NewtonGuidewireSim.step(preload=...)` as a test/validation driver that
 presses the device into the wall; not part of the contact model itself (the
 tube-intrinsic contact lives in `tube_barrier_kernel` + `vbd_fork`).
@@ -19,7 +20,7 @@ def add_world_force(body_ids: wp.array(dtype=wp.int32), fx: float, fy: float, fz
     if k < skip_first:
         return
     wp.atomic_add(body_f, body_ids[k],
-                  wp.spatial_vector(wp.vec3(0.0, 0.0, 0.0), wp.vec3(fx, fy, fz)))
+                  wp.spatial_vector(wp.vec3(fx, fy, fz), wp.vec3(0.0, 0.0, 0.0)))
 
 
 @wp.kernel
@@ -30,7 +31,7 @@ def add_body_forces(body_ids: wp.array(dtype=wp.int32),
     k = wp.tid()
     if k < skip_first:
         return
-    wp.atomic_add(body_f, body_ids[k], wp.spatial_vector(wp.vec3(0.0, 0.0, 0.0), fvecs[k]))
+    wp.atomic_add(body_f, body_ids[k], wp.spatial_vector(fvecs[k], wp.vec3(0.0, 0.0, 0.0)))
 
 
 @wp.func
