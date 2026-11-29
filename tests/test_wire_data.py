@@ -1,0 +1,139 @@
+"""Lumen's wires against published measurements (``lumen.wire_data``)."""
+
+import json
+import math
+
+import numpy as np
+import pytest
+
+from lumen.envs.tree_nav import WIRE_SEG_MM, WIRES
+from lumen.wire_data import (DEVICE_FORCE_N, GRAM_FORCE_N, SEGMENT_MM, device_force_n,
+                             flexural_rigidity_nmm2, format_sheet, tip_buckling_load_n,
+                             wire_sheet)
+
+
+def _row(sheet, quantity):
+    return next(r for r in sheet["rows"] if r["quantity"] == quantity)
+
+
+def test_the_sheet_uses_the_simulated_wires_joint_spacing():
+    assert SEGMENT_MM == WIRE_SEG_MM
+
+
+def test_the_0035_preset_is_the_glidewire_it_is_fitted_to():
+    sheet = wire_sheet("0.035")
+    ei = _row(sheet, "distal_ei_nmm2")
+    assert ei["lumen"] == pytest.approx(6.0)
+    assert ei["basis"] == "calibration point"
+    assert ei["within_published_range"] is True
+    assert sheet["diameter_in"] == pytest.approx(0.035, abs=0.001)
+
+
+def test_the_microwire_tip_buckles_like_real_neuro_microwires():
+    # a prediction: nothing about the microwire was fitted
+    row = _row(wire_sheet("micro"), "tip_buckle_10mm_n")
+    assert row["basis"] == "prediction"
+    assert row["within_published_range"] is True
+    assert 0.5 < row["lumen"] / GRAM_FORCE_N < 1.5                     # about 1 gf
+
+
+def test_the_sheet_reports_where_lumen_misses_the_data():
+    sheet = wire_sheet("micro")
+    # stiffer 20-40 mm back than the uniform simulated wire
+    assert _row(sheet, "three_point_10mm_1mm_n")["within_published_range"] is False
+    for quantity in ("torque_out_deg_at_360_in", "insertion_force_n"):
+        assert _row(sheet, quantity)["basis"] == "model limit"
+        assert _row(sheet, quantity)["within_published_range"] is False
+    assert any("frictionless" in a for a in sheet["assumptions"])
+
+
+def test_the_hand_constants_are_the_simulators_defaults():
+    import inspect
+
+    from lumen.envs.tree_nav import TreeNavEnv
+    from lumen.wire_data import GRIP_STRAIN, STRETCH_STIFFNESS, hand_push_limit_n
+
+    assert inspect.signature(TreeNavEnv).parameters["grip_strain"].default == GRIP_STRAIN
+    pytest.importorskip("warp")
+    pytest.importorskip("newton")
+    from lumen.newton.sim import NewtonGuidewireSim
+
+    assert (inspect.signature(NewtonGuidewireSim).parameters["stretch_stiffness"].default
+            == STRETCH_STIFFNESS)
+    row = _row(wire_sheet("micro"), "hand_push_limit_n")
+    assert row["lumen"] == pytest.approx(hand_push_limit_n()) == pytest.approx(1.33, abs=0.01)
+    assert row["basis"] == "model parameter" and row["within_published_range"] is False
+    # the grip and the stretch stiffness are the same for both wires
+    assert _row(wire_sheet("0.035"), "hand_push_limit_n")["lumen"] == row["lumen"]
+
+
+def test_every_published_value_names_a_source():
+    for wire in WIRES:
+        sheet = wire_sheet(wire)
+        for r in sheet["rows"]:
+            assert all(p["source"] in sheet["sources"] for p in r["published"])
+
+
+def test_forces_convert_with_the_device_factor():
+    assert device_force_n(1000.0) == pytest.approx(1000.0 * DEVICE_FORCE_N)
+    assert flexural_rigidity_nmm2(WIRES["micro"][1]) == pytest.approx(
+        WIRES["micro"][1] * WIRE_SEG_MM * DEVICE_FORCE_N)
+
+
+def test_an_unknown_wire_is_refused():
+    with pytest.raises(ValueError, match="unknown wire"):
+        wire_sheet("0.018")
+
+
+def test_the_cli_prints_the_sheet(capsys):
+    from lumen.cli import main
+
+    main(["wires", "micro"])
+    out = capsys.readouterr().out
+    assert "Tip buckling load" in out and "in range" in out and "OUT of range" in out
+    main(["wires", "--json"])
+    sheets = json.loads(capsys.readouterr().out)
+    assert [s["wire"] for s in sheets] == sorted(WIRES)
+    assert format_sheet(wire_sheet("micro")).startswith("Lumen wire 'micro'")
+
+
+# -- the simulated wire buckles where the formula on the sheet says it does --------------------
+
+def _buckles(load_solver, nseg, k, steps):
+    pytest.importorskip("warp")
+    pytest.importorskip("newton")
+    import warp as wp
+
+    from lumen.newton.forces import add_body_forces
+    from lumen.newton.sim import NewtonGuidewireSim
+
+    z = np.arange(nseg + 1) * SEGMENT_MM
+    pts = np.stack([np.zeros_like(z), np.zeros_like(z), z], axis=1)
+    vessel = np.stack([np.zeros(40), np.zeros(40), np.linspace(-20.0, z[-1] + 40.0, 40)], axis=1)
+    sim = NewtonGuidewireSim(vessel, 60.0, pts, radius=WIRES["micro"][0], bend_stiffness=k,
+                             vbd_iterations=2 * (nseg + 1), device="cpu")
+    ids = wp.array([int(sim.bodies[-1])], dtype=wp.int32, device=sim.device)
+    # axial compression on the tip, with a sideways nudge of 0.1 % to pick the buckling plane
+    force = wp.array([[1e-3 * load_solver, 0.0, -load_solver]], dtype=wp.vec3, device=sim.device)
+    solver_step = sim.solver.step
+
+    def step(s0, s1, control, contacts, dt):
+        wp.launch(add_body_forces, dim=1, inputs=[ids, force, 0], outputs=[s0.body_f],
+                  device=sim.device)
+        return solver_step(s0, s1, control, contacts, dt)
+
+    sim.solver.step = step
+    for _ in range(steps):
+        sim.step(dt=0.02, substeps=4)
+        tip = np.asarray(sim.body_positions(), float)[-1]
+        if math.hypot(tip[0], tip[1]) > 1.0:
+            return True
+    return False
+
+
+def test_the_simulated_tip_buckles_at_the_euler_load():
+    k = WIRES["micro"][1]
+    nseg = 6                       # the first segment is held, leaving a 10 mm free column
+    euler = tip_buckling_load_n(flexural_rigidity_nmm2(k), free_mm=10.0) / DEVICE_FORCE_N
+    assert not _buckles(0.7 * euler, nseg, k, steps=400)
+    assert _buckles(1.6 * euler, nseg, k, steps=1500)

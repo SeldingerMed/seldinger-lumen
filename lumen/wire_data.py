@@ -1,0 +1,199 @@
+"""Lumen's guidewires next to published measurements of real ones.
+
+The rod solver works in its own force unit, and its bending stiffness is a per-joint torque per
+radian, so a wire's flexural rigidity is ``EI = k * segment`` in solver units. One factor turns
+solver forces into newtons. It is fitted once, to a single measurement: the distal flexural
+rigidity of a 0.035 inch Glidewire (6 N*mm^2, Qiu et al. 2023, three-point bending), the wire
+Lumen's 0.035 inch preset stands for. Every other number below is then a prediction that the
+published data can confirm or refute.
+
+The factor refers to the device, not to an anatomy or a phantom. In slow (quasi-static) motion
+the wall pushes back exactly as hard as the wire's bending pushes on it, so contact forces carry
+the same factor. Lumen's native wall load stays in solver units (``lumen.safety``); a
+device-referenced force is reported beside it, never instead of it.
+
+The sheet is built from the solver's own stiffness and the standard beam results: Euler buckling
+of a fixed-free column, ``P = pi^2 EI / (4 a^2)``, and a centre-loaded beam on two supports,
+``F = 48 EI d / L^3``. ``tests/test_wire_data.py`` checks that the simulated wire buckles where
+the formula says.
+"""
+
+from __future__ import annotations
+
+import math
+
+SEGMENT_MM = 2.0                    # the simulated wire's joint spacing (tree_nav.WIRE_SEG_MM)
+GRAM_FORCE_N = 9.80665e-3
+
+# The hand: tree_nav's grip slips at this axial strain of the wire next to it, and the rod's
+# joints resist stretch with this stiffness (solver force per mm); both are model parameters.
+GRIP_STRAIN = 0.02
+STRETCH_STIFFNESS = 1.0e4
+
+# N per solver force unit: Glidewire distal EI over the 0.035 inch preset's EI in solver units.
+GLIDEWIRE_DISTAL_EI_NMM2 = 6.0
+_PRESET_0035_K = 900.0
+DEVICE_FORCE_N = GLIDEWIRE_DISTAL_EI_NMM2 / (_PRESET_0035_K * SEGMENT_MM)
+
+SOURCES = {
+    "qiu2023": (
+        "Qiu MY, Suskin CB, Becerra-Garcia JJ, Roberts SH, et al. Quantification of the flexural "
+        "rigidity of endovascular surgical devices using three-point bending tests. Research "
+        "Square preprint (2023), doi:10.21203/rs.3.rs-3736325/v1, CC BY 4.0. Table 1."
+    ),
+    "phenox": (
+        "phenox GmbH. pORTAL 14 steerable hydrophilic guidewire, brochure KIF-0039B (2020), "
+        "manufacturer data on file. Values read off its charts."
+    ),
+}
+
+# (wire, value, source). chart-read values are estimates to about half a gridline.
+PUBLISHED = {
+    "distal_ei_nmm2": {
+        "0.035": [("Glidewire", 6.0, "qiu2023"), ("Stiff Glidewire", 10.0, "qiu2023"),
+                  ("Glide Advantage", 4.0, "qiu2023"), ("Stiff Amplatz", 6.0, "qiu2023"),
+                  ("Extra Stiff Amplatz", 7.0, "qiu2023"), ("Standard Roadrunner", 3.0, "qiu2023"),
+                  ("Stiff Roadrunner", 4.0, "qiu2023"), ("Bentson", 2.0, "qiu2023"),
+                  ("J-wire", 15.0, "qiu2023")],
+    },
+    "tip_buckle_10mm_n": {
+        # peak force to buckle the distal 10 mm (tip pressed 0.6 mm onto a balance); the chart
+        # prints no unit, newtons being the only reading that fits the makers' ~1 gf tips
+        "micro": [("pORTAL 14", 0.013, "phenox"), ("Transend EX", 0.014, "phenox"),
+                  ("Traxcess 14", 0.0065, "phenox"), ("Synchro2", 0.010, "phenox")],
+    },
+    "three_point_10mm_1mm_n": {
+        # two eyelets 10 mm apart, centre pin, force to bend 1 mm; 20-40 mm from the tip
+        "micro": [("pORTAL 14, Transend EX, Traxcess 14, Synchro2 (range)", (0.04, 0.07),
+                   "phenox")],
+    },
+    "torque_out_deg_at_360_in": {
+        # ICA to MCA inside an SL-10 microcatheter at 37 C, motor at the hub
+        "micro": [("pORTAL 14", 300, "phenox"), ("Transend EX", 280, "phenox"),
+                  ("Traxcess 14", 190, "phenox"), ("Synchro2", 200, "phenox")],
+    },
+    "insertion_force_n": {
+        # average force to advance the wire in an SL-10 from the ICA into the ACA
+        "micro": [("pORTAL 14", 0.14, "phenox"), ("Transend EX", 0.16, "phenox"),
+                  ("Traxcess 14", 0.21, "phenox"), ("Synchro2", 0.36, "phenox")],
+    },
+}
+
+# What the simulated wire leaves out; each line is a stated modelling limit, not a result.
+ASSUMPTIONS = (
+    "Only the distal 30 mm of the wire is simulated; the hand drives its proximal end, so the "
+    "shaft behind it is perfectly stiff and transmits push and twist without loss.",
+    "Bending stiffness is uniform along the simulated 30 mm.",
+    "In the navigation environments (tree_nav) the vessel wall is frictionless.",
+    "Motion is quasi-static: the wire settles each step, so it has no realistic inertia or whip.",
+)
+
+
+def flexural_rigidity_nmm2(bend_stiffness: float) -> float:
+    """A wire's EI in N*mm^2 from the rod solver's per-joint bending stiffness."""
+    return float(bend_stiffness) * SEGMENT_MM * DEVICE_FORCE_N
+
+
+def tip_buckling_load_n(ei_nmm2: float, free_mm: float = 10.0) -> float:
+    """Euler load of a fixed-free column: the force that makes a free tip prolapse."""
+    return math.pi ** 2 * ei_nmm2 / (4.0 * free_mm ** 2)
+
+
+def three_point_force_n(ei_nmm2: float, span_mm: float = 10.0, deflection_mm: float = 1.0) -> float:
+    """Centre force that bends a beam on two supports by ``deflection_mm`` (small deflection)."""
+    return 48.0 * ei_nmm2 * deflection_mm / span_mm ** 3
+
+
+def hand_push_limit_n() -> float:
+    """The largest push the hand delivers before its grip slips, in device-referenced N."""
+    return GRIP_STRAIN * SEGMENT_MM * STRETCH_STIFFNESS * DEVICE_FORCE_N
+
+
+def device_force_n(solver_force: float) -> float:
+    """A solver force (e.g. a wall load) as a device-referenced force in newtons."""
+    return float(solver_force) * DEVICE_FORCE_N
+
+
+def _published(quantity: str, wire: str) -> list[dict]:
+    return [{"wire": name, "value": list(v) if isinstance(v, tuple) else v, "source": src}
+            for name, v, src in PUBLISHED.get(quantity, {}).get(wire, [])]
+
+
+def _within(value: float, published: list[dict]) -> bool | None:
+    if not published:
+        return None
+    lo = min(min(p["value"]) if isinstance(p["value"], list) else p["value"] for p in published)
+    hi = max(max(p["value"]) if isinstance(p["value"], list) else p["value"] for p in published)
+    return lo <= value <= hi
+
+
+def wire_sheet(wire: str) -> dict:
+    """The data sheet for one of ``tree_nav.WIRES``: Lumen's value next to published ones."""
+    from lumen.envs.tree_nav import WIRES
+
+    if wire not in WIRES:
+        raise ValueError(f"unknown wire {wire!r}; Lumen's wires are {sorted(WIRES)}")
+    radius_mm, k = WIRES[wire]
+    ei = flexural_rigidity_nmm2(k)
+    buckle = tip_buckling_load_n(ei)
+    bend = three_point_force_n(ei)
+    rows = []
+
+    def row(quantity, label, value, unit, basis, published, note=""):
+        rows.append({"quantity": quantity, "label": label, "lumen": value, "unit": unit,
+                     "basis": basis, "published": published,
+                     "within_published_range": _within(value, published), "note": note})
+
+    calibrated = wire == "0.035"
+    row("distal_ei_nmm2", "Distal flexural rigidity EI", ei, "N*mm^2",
+        "calibration point" if calibrated else "prediction", _published("distal_ei_nmm2", wire),
+        "the force unit is fitted to the Glidewire's distal EI" if calibrated else "")
+    row("tip_buckle_10mm_n", "Tip buckling load, distal 10 mm", buckle, "N", "prediction",
+        _published("tip_buckle_10mm_n", wire), f"{buckle / GRAM_FORCE_N:.2f} gf")
+    row("three_point_10mm_1mm_n", "Three-point bend, 10 mm span, 1 mm", bend, "N", "prediction",
+        _published("three_point_10mm_1mm_n", wire),
+        "published values are 20-40 mm from the tip; Lumen's stiffness is uniform"
+        if wire == "micro" else "")
+    if wire == "micro":
+        row("torque_out_deg_at_360_in", "Tip rotation after one hub turn", 360.0, "deg",
+            "model limit", _published("torque_out_deg_at_360_in", wire),
+            "the hand turns the simulated wire 30 mm from its tip, so twist arrives without the "
+            "lag a full-length wire shows")
+        row("insertion_force_n", "Force to advance through a microcatheter", 0.0, "N",
+            "model limit", _published("insertion_force_n", wire),
+            "the navigation wall is frictionless")
+    row("hand_push_limit_n", "Largest push before the hand's grip slips", hand_push_limit_n(),
+        "N", "model parameter", _published("insertion_force_n", wire),
+        "compared with the force real operators need to advance the wire; wall forces in "
+        "Lumen's runs are set by this push")
+    return {
+        "wire": wire,
+        "diameter_mm": 2.0 * radius_mm,
+        "diameter_in": round(2.0 * radius_mm / 25.4, 4),
+        "bend_stiffness_solver": k,
+        "segment_mm": SEGMENT_MM,
+        "device_force_n_per_solver_unit": DEVICE_FORCE_N,
+        "rows": rows,
+        "assumptions": list(ASSUMPTIONS),
+        "sources": dict(SOURCES),
+    }
+
+
+def format_sheet(sheet: dict) -> str:
+    """A plain-text rendering of ``wire_sheet`` for the terminal."""
+    lines = [f"Lumen wire {sheet['wire']!r}: {sheet['diameter_mm']:.2f} mm "
+             f"({sheet['diameter_in']:.3f} in), bending stiffness {sheet['bend_stiffness_solver']:g} "
+             f"solver units per {sheet['segment_mm']:g} mm joint"]
+    for r in sheet["rows"]:
+        pub = "; ".join(
+            f"{p['wire']} {p['value'][0]:g}-{p['value'][1]:g}" if isinstance(p["value"], list)
+            else f"{p['wire']} {p['value']:g}" for p in r["published"]) or "none"
+        verdict = {True: "in range", False: "OUT of range", None: ""}[r["within_published_range"]]
+        lines.append(f"  {r['label']}: Lumen {r['lumen']:.4g} {r['unit']} ({r['basis']}"
+                     f"{', ' + verdict if verdict else ''})")
+        lines.append(f"      published: {pub}")
+        if r["note"]:
+            lines.append(f"      {r['note']}")
+    lines.append("  Modelling limits:")
+    lines += [f"    - {a}" for a in sheet["assumptions"]]
+    return "\n".join(lines)

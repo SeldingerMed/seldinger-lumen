@@ -26,6 +26,7 @@ from lumen.envs.nav_gym import (
     validate_boolean,
 )
 from lumen.hardware import detect_device
+from lumen.wire_data import device_force_n
 
 try:
     from gymnasium import spaces
@@ -138,6 +139,8 @@ def pick_wire(tree: VascularTree, route: list[int]) -> str:
 
 
 class TreeNavEnv:
+    _hub_turn = 0.0            # radians the hand has turned the wire since reset (per instance)
+
     def __init__(self, asset, target_node=None, target_frac=1.0, max_insertion=2.0,
                  max_twist=1.0, substeps=4, max_steps=60, success_tol=2.5,
                  safety_max_pen=0.3, blend_len=4.0, terminate_on_unsafe: bool = False,
@@ -584,6 +587,7 @@ class TreeNavEnv:
         self.sim.reset()
         self.steps = 0
         self._wall_load_impulse = 0.0
+        self._hub_turn = 0.0                  # radians the hand has turned the wire since reset
         # where the pushed end has been: it can be pulled back along this path
         b0 = np.asarray(self.sim.body_positions()[0], float)
         e0 = np.asarray(self.route_frame.points[0], float)
@@ -725,7 +729,8 @@ class TreeNavEnv:
             "dist": 1e6, "max_r": 0.0, "max_pen": 0.0,
             "wall_load_max": 0.0, "wall_load_sum": 0.0,
             "wall_pressure_max": 0.0, "wall_load_impulse": 0.0,
-            "wall_load_units": "sim_units",
+            "wall_load_units": "sim_units", "wall_force_n": 0.0,
+            "hub_turn": float(self._hub_turn),
             "success": False, "diverged": True, "off_route": True}
 
     def step(self, action):
@@ -783,6 +788,7 @@ class TreeNavEnv:
                 dt = 5e-3 * self.substeps / n
                 self.sim.step(dt=dt, substeps=self._solver_substeps(dt),
                               insertion=piece, twist=(turn / n if free else 0.0))
+                self._hub_turn += turn / n if free else 0.0
                 if hasattr(self.sim, "wall_load_max"):
                     split["load"] = max(split["load"], float(self.sim.wall_load_max()))
                 if hasattr(self.sim, "wall_pressure_max"):
@@ -794,6 +800,7 @@ class TreeNavEnv:
         else:
             dt = 5e-3 * self.substeps
             self.sim.step(dt=dt, substeps=self._solver_substeps(dt), insertion=insertion, twist=turn)
+            self._hub_turn += turn
         if not np.isfinite(np.asarray(self.sim.body_positions(), float)).all():
             return self._diverged()
         if self.quasi_static and insertion == 0.0 and turn == 0.0:
@@ -871,7 +878,10 @@ class TreeNavEnv:
                 "wall_load_sum": wall_load_sum, "wall_pressure_max": wall_pressure_max,
                 "wall_load_impulse": float(self._wall_load_impulse),
                 "wall_load_units": "sim_units",
+                # the same peak wall load as a device-referenced force (lumen.wire_data)
+                "wall_force_n": device_force_n(wall_load_max),
                 "success": success, "safe_success": safe_success,
                 "unsafe": unsafe, "edge": f["edge"], "off_route": not on_route,
-                "twist": twist, "tip_roll": self._tip_roll()}
+                "twist": twist, "tip_roll": self._tip_roll(),
+                "hub_turn": float(self._hub_turn)}
         return obs, float(reward), terminated, self.steps >= self.max_steps, info

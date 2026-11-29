@@ -48,3 +48,6 @@ body[data-look="anatomy"] .brand, body[data-look="anatomy"] header .cap { color:
 body[data-look="anatomy"] #meta { color: #6b6460; }
 body[data-look="anatomy"] .brand b { color: #9c1c17; }
 body[data-look="anatomy"] header button { background: rgba(255, 255, 255, 0.7); color: #2a1d1b; border-color: rgba(42, 29, 27, 0.18); }
+
+#wiredata { display: none; align-items: center; gap: 10px; flex-basis: 100%; font-variant-numeric: tabular-nums; }
+#walltrace { width: 240px; height: 44px; border: 1px solid var(--dim); border-radius: 4px; }
