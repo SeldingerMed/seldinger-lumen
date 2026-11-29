@@ -19,20 +19,24 @@ from pathlib import Path
 from lumen.agent.session import AGENT_PROTOCOL, AgentTask, Session, verify_episode
 
 SUITE = (
-    AgentTask("abdomen-right-iliac", "abdomen-cta", "right iliac artery", "easy"),
-    AgentTask("aorta-right-iliac", "aorta-cta", "right iliac artery", "easy"),
+    # easy: the scripted operator reaches these in under 70 steps
     AgentTask("tof-right-ica", "head-tof-mra", "right infraclinoid internal carotid artery",
               "easy"),
-    AgentTask("neck-left-cca", "head-neck-cta", "left common carotid artery", "medium"),
-    AgentTask("neck-left-subclavian", "head-neck-cta", "left subclavian artery", "medium"),
-    AgentTask("aorta-left-iliac", "aorta-cta", "left iliac artery", "medium"),
-    AgentTask("tof-left-ica", "head-tof-mra", "left infraclinoid internal carotid artery",
+    AgentTask("cta-left-mca", "head-cta-aneurysm", "left middle cerebral artery", "easy"),
+    AgentTask("neck-left-cca", "head-neck-cta", "left common carotid artery", "easy"),
+    # medium: 70 to 150 steps
+    AgentTask("abdomen-right-iliac", "abdomen-cta", "right iliac artery", "medium"),
+    AgentTask("tof-right-pcomm", "head-tof-mra", "right posterior communicating artery",
               "medium"),
-    AgentTask("tof-left-mca", "head-tof-mra", "left middle cerebral artery", "hard"),
+    AgentTask("aorta-left-iliac", "aorta-cta", "left iliac artery", "medium"),
+    # hard: more than 150 steps
+    AgentTask("cta-right-aca", "head-cta-aneurysm", "right anterior cerebral artery", "hard"),
+    AgentTask("neck-left-ica", "head-neck-cta", "left internal carotid artery", "hard"),
     AgentTask("neck-brachiocephalic", "head-neck-cta", "brachiocephalic trunk", "hard"),
-    AgentTask("neck-right-aca", "head-neck-cta", "right anterior cerebral artery", "hard"),
+    # open: not reached in the 400-step procedure time
+    AgentTask("tof-left-mca", "head-tof-mra", "left middle cerebral artery", "open"),
     AgentTask("tof-right-mca", "head-tof-mra", "right middle cerebral artery", "open"),
-    AgentTask("cta-left-mca", "head-cta-aneurysm", "left middle cerebral artery", "open"),
+    AgentTask("neck-right-aca", "head-neck-cta", "right anterior cerebral artery", "open"),
 )
 TIERS = ("easy", "medium", "hard", "open")
 

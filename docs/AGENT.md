@@ -42,10 +42,10 @@ The run is zero-shot: the model gets the briefing, the tools and the frames, and
 
 | Tier | Tasks | What it means |
 |---|---|---|
-| easy | abdomen right iliac, aorta right iliac, right ICA (TOF MRA) | reached by a scripted operator in under 110 steps |
-| medium | left common carotid, left subclavian, aorta left iliac, left ICA (TOF MRA) | reached by the script in 60 to 130 steps |
-| hard | left MCA (TOF MRA), brachiocephalic trunk, right ACA | reached by the script in about 190 to 270 steps |
-| open | right MCA (TOF MRA), left MCA (CTA aneurysm case) | not reached by the script |
+| easy | right ICA (TOF MRA), left MCA (CTA aneurysm case), left common carotid | reached by a scripted operator in under 70 steps |
+| medium | abdomen right iliac, right PComm (TOF MRA), aorta left iliac | reached by the script in 70 to 150 steps |
+| hard | right ACA (CTA aneurysm case), left ICA (head-neck CTA), brachiocephalic trunk | reached by the script in more than 150 steps |
+| open | left and right MCA (TOF MRA), right ACA (head-neck CTA) | not reached by the script in the 400-step procedure time |
 
 The scripted reference (`lumen agent run --model scripted`) reads the route from the simulator, which no agent sees, so it is a reference line rather than a competitor.
 

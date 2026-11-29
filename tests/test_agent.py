@@ -343,8 +343,8 @@ def test_the_board_ranks_safe_reach_then_progress_then_cost(tmp_path):
                             "false_claim": bool(claimed) and not reached},
                 "usage": {"cost_usd": cost}}
 
-    eps = [ep("a", "tof-left-mca", True, 1.0, 2.0), ep("a", "tof-right-mca", False, 0.4, 2.0),
-           ep("b", "tof-left-mca", True, 1.0, 1.0, claimed=True),
+    eps = [ep("a", "neck-left-ica", True, 1.0, 2.0), ep("a", "tof-right-mca", False, 0.4, 2.0),
+           ep("b", "neck-left-ica", True, 1.0, 1.0, claimed=True),
            ep("b", "tof-right-mca", False, 0.2, 1.0, claimed=True),
            ep("c", "neck-left-cca", False, 0.9)]
     for i, e in enumerate(eps):
