@@ -166,6 +166,8 @@ package keeps both integrations optional.
 
 For Lumen's guidewires next to published measurements of real ones (`lumen wires`), see [Wire data](docs/WIRE_DATA.md).
 
+To plug in an agent or a frontier model (tools, fluoroscopy frames, MCP, a zero-shot benchmark with a spending cap), see [Agents](docs/AGENT.md).
+
 For offline measured-input phantom replay, including a runnable synthetic example and the capture/export checklist, see [Phantom replay](docs/PHANTOM_REPLAY.md).
 
 ## Citation
