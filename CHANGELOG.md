@@ -36,7 +36,8 @@ All notable changes to this project are documented here. The format follows
   pull-back stretched the wire by up to half its length, and the load it stored dragged it
   through the wall of thin intracranial arteries. A push or pull is now not applied while the
   wire next to the hand is stretched or compressed past the grip strain, as a wire slips in an
-  operator's fingers.
+  operator's fingers. Pull-backs are fed piece by piece, as pushes are, so the grip is checked
+  as they go. The benchmark suites move to `lumen-bench/9` and `lumen-bench/heldout/7`.
 - Wall friction resists the wire's sliding. Both contact kernels read the angular half of
   Newton's body velocity (linear, angular) as the node's slide, so with friction on, a spin
   about the vessel axis was resisted as a slide along it and a real slide was not resisted.

@@ -221,17 +221,22 @@ def test_the_hand_lets_the_wire_slip_rather_than_load_it_past_the_grip(load, mov
     assert (sum(fed) != 0.0) is applied
 
 
-def test_the_hand_reads_the_stretch_of_the_wire_beyond_the_held_end():
+@pytest.mark.parametrize("axis,quat", [
+    ((0.0, 0.0, 1.0), (0.0, 0.0, 0.0, 1.0)),                      # segments along world z
+    ((1.0, 0.0, 0.0), (0.0, np.sqrt(0.5), 0.0, np.sqrt(0.5))),    # local z turned onto x
+    ((0.0, -1.0, 0.0), (np.sqrt(0.5), 0.0, 0.0, np.sqrt(0.5))),   # local z turned onto -y
+])
+def test_the_hand_reads_the_stretch_of_the_wire_beyond_the_held_end(axis, quat):
     env = object.__new__(TreeNavEnv)
     gaps = [0.30, 0.04, 0.04, 0.04, 0.0]            # first joint (rail angle) left out
 
     class Sim:
         def body_positions(self):
-            z = np.concatenate([[0.0], np.cumsum([2.0 + g for g in gaps])])
-            return np.stack([np.zeros_like(z), np.zeros_like(z), z], axis=1)
+            s = np.concatenate([[0.0], np.cumsum([2.0 + g for g in gaps])])
+            return s[:, None] * np.asarray(axis)[None, :]
 
         def body_quaternions(self):
-            return np.tile([0.0, 0.0, 0.0, 1.0], (len(gaps) + 1, 1))
+            return np.tile(quat, (len(gaps) + 1, 1))
 
     env.sim = Sim()
     assert env._hand_strain() == pytest.approx(0.02)

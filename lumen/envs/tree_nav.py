@@ -147,7 +147,8 @@ class TreeNavEnv:
         a push or pull is not applied while the wire next to the hand is already compressed
         or stretched past this strain (the mean axial gap of its first joints beyond the
         held end, over the segment length); 0.02 keeps that load a small fraction of what
-        the wall can hold back. None turns it off.
+        the wall can hold back. None turns it off. Like the feed limits, the grip only acts
+        when ``feed_stop_pen_mm`` is not None.
         ``density`` defaults to 1e-2 (nitinol is about 6.5e-3 g/mm^3); the solver's default
         of 1 makes the wire so heavy that its inertia stretches and kinks it.
 
