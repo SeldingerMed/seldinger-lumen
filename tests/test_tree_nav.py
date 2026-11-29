@@ -159,6 +159,17 @@ def test_a_reading_far_ahead_is_not_believed_however_long_the_tip_waits_there():
         assert info["tip_mm"] == pytest.approx(30.0) and info["off_route"]
 
 
+def test_a_tip_pulled_back_far_behind_its_last_place_is_found_again():
+    env = _stub_env(70.0, prev=0.0)
+    env._tip_s = 70.0                            # last seen 70 mm along, then lost
+    env._route_s = lambda p, near=None: 20.0     # read again inside the route, 50 mm back
+    env._wire_lies_along_route = lambda s: False
+    env.target_s, env.max_steps = 90.0, 10
+    _, _, _, _, info = env.step([0.0, 0.0])
+    assert info["tip_mm"] == pytest.approx(20.0) and not info["off_route"]
+    assert env._tip_best == pytest.approx(70.0)  # the furthest place reached is kept
+
+
 def test_a_reading_far_ahead_is_believed_when_the_wire_lies_along_the_way():
     env = _stub_env(30.0, prev=40.0)
     # the tip is read at 70 mm and the wire behind it at 2 mm steps back to the last place

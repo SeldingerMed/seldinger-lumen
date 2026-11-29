@@ -755,11 +755,16 @@ class TreeNavEnv:
         if self.feed_stop_pen_mm is not None:
             self._step_pen = max(self._step_pen, self._contain())
             self._record_base_path()
-        # route progress: tracked step to step, so a reading that jumped further than the tip
-        # can travel since it was last seen in the route went through a wall
+        # route progress: tracked step to step, so a reading that jumped further on than the
+        # tip can travel since it was last seen in the route went through a wall. A reading
+        # behind the last place is believed however far back: the tip is inside a route
+        # vessel, and a tip pulled back out of a side vessel or a bend can be read again well
+        # behind where it was last seen. Holding it to the forward limit lost such a tip for
+        # good, and with it progress and the policy's notion of being on the route.
         tip = np.asarray(self.sim.body_positions()[-1], float)
         s_tip = self._route_s(tip)
         if s_tip is not None and (abs(s_tip - self._tip_s) <= self._progress_cap
+                                  or s_tip < self._tip_s
                                   or self._wire_lies_along_route(s_tip)):
             self._tip_s, self._tip_s_age = s_tip, 0
             self._tip_best = max(self._tip_best, s_tip)
