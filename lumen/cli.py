@@ -1212,6 +1212,10 @@ def view_main(argv=None, prog=None) -> None:
             print(f"  the solver diverged after step {o['steps']}; the replay ends there")
         print(("  reached it" if o["reached"] else f"  stopped {o['left_mm']} mm short")
               + f" in {o['steps']} steps; most wall overlap {o['max_overlap_mm']} mm")
+        bend = o.get("tightest_bend_mm")
+        print(f"  wire: peak wall force {1e3 * o.get('peak_wall_force_n', 0.0):.1f} mN "
+              "(device-referenced, see lumen wires); tightest bend "
+              + (f"{bend} mm radius" if bend is not None else "none"))
         if args.save_run:
             record.save(replay, args.save_run)
             print(f"  run saved to {args.save_run}")

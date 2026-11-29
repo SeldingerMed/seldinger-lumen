@@ -185,6 +185,42 @@ def test_a_recorded_run_replays_and_reloads(tmp_path):
     assert '"replay":{' in html
 
 
+def test_the_tightest_bend_is_the_radius_of_the_sharpest_joint():
+    assert record.tightest_bend_mm([[0, 0, 0], [0, 0, 2], [0, 0, 4]]) is None      # straight
+    right_angle = [[0, 0, 0], [0, 0, 2], [2, 0, 2], [4, 0, 2]]
+    assert record.tightest_bend_mm(right_angle) == pytest.approx(2.0 / (np.pi / 2), abs=0.01)
+    assert record.tightest_bend_mm([[1, 1, 1]] * 4) is None                          # degenerate
+
+
+def test_the_tip_roll_is_unwrapped_across_half_a_turn():
+    track = record._WireTrack(type("E", (), {"_tip_roll": lambda self: 3.0})())
+    assert track.tip_deg(-3.0) == pytest.approx(np.degrees(2 * np.pi - 6.0))         # +16 deg
+    assert track.tip_deg(None) == pytest.approx(np.degrees(2 * np.pi - 6.0))         # kept
+
+
+def test_a_recorded_run_reports_the_wire():
+    _solver()
+    from lumen.envs.tree_nav import TreeNavEnv
+    from lumen.wire_data import device_force_n
+
+    a = resolve("arch")
+    env = TreeNavEnv(a.asset, target_node="carotid_out", max_steps=30)
+    turns = iter([[0.0, 0.5]] * 4)
+    run = record.record(env, policy=lambda info: next(turns, [1.0, 0.0]), steps=30,
+                        anatomy="arch", target="carotid")
+    wire = [f["wire"] for f in run["frames"]]
+    assert wire[0]["hub_deg"] == 0.0 and wire[0]["tip_deg"] == 0.0
+    # four half turns of max_twist (1 rad) at the hand, all while the wire was clear of the wall
+    assert wire[4]["hub_deg"] == pytest.approx(np.degrees(4 * 0.5 * env.max_twist), abs=0.2)
+    assert wire[4]["tip_deg"] * wire[4]["hub_deg"] > 0                  # the tip turned with it
+    assert all(w["wall_n"] >= 0.0 for w in wire)
+    assert run["outcome"]["peak_wall_force_n"] == max(w["wall_n"] for w in wire)
+    assert run["outcome"]["tightest_bend_mm"] == min(
+        w["bend_r_mm"] for w in wire if w["bend_r_mm"] is not None)
+    _, _, _, _, info = env.step([1.0, 0.0])
+    assert info["wall_force_n"] == pytest.approx(device_force_n(info["wall_load_max"]))
+
+
 class _BlowUpEnv:
     """Stands in for TreeNavEnv: the solver diverges (NaN positions) on step 3."""
 

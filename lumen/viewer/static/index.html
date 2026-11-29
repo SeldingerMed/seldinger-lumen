@@ -46,6 +46,8 @@
   <input id="scrub" type="range" min="0" max="0" step="1" value="0">
   <select id="speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
   <span id="stepinfo"></span><span id="left"></span><span id="overlap"></span><span id="outcome"></span>
+  <div id="wiredata"><span id="wireread"></span><canvas id="walltrace" width="240" height="44"
+    title="Wall force through the run (device-referenced newtons); the line marks this frame"></canvas></div>
 </footer>
 <div id="help">drag: rotate · shift-drag: pan · wheel: zoom · space: play · ←/→: step</div>
 <script type="application/json" id="lumen-data">__DATA__</script>

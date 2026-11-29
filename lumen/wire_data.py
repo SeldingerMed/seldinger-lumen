@@ -25,6 +25,11 @@ import math
 SEGMENT_MM = 2.0                    # the simulated wire's joint spacing (tree_nav.WIRE_SEG_MM)
 GRAM_FORCE_N = 9.80665e-3
 
+# The hand: tree_nav's grip slips at this axial strain of the wire next to it, and the rod's
+# joints resist stretch with this stiffness (solver force per mm); both are model parameters.
+GRIP_STRAIN = 0.02
+STRETCH_STIFFNESS = 1.0e4
+
 # N per solver force unit: Glidewire distal EI over the 0.035 inch preset's EI in solver units.
 GLIDEWIRE_DISTAL_EI_NMM2 = 6.0
 _PRESET_0035_K = 900.0
@@ -99,6 +104,11 @@ def three_point_force_n(ei_nmm2: float, span_mm: float = 10.0, deflection_mm: fl
     return 48.0 * ei_nmm2 * deflection_mm / span_mm ** 3
 
 
+def hand_push_limit_n() -> float:
+    """The largest push the hand delivers before its grip slips, in device-referenced N."""
+    return GRIP_STRAIN * SEGMENT_MM * STRETCH_STIFFNESS * DEVICE_FORCE_N
+
+
 def device_force_n(solver_force: float) -> float:
     """A solver force (e.g. a wall load) as a device-referenced force in newtons."""
     return float(solver_force) * DEVICE_FORCE_N
@@ -152,6 +162,10 @@ def wire_sheet(wire: str) -> dict:
         row("insertion_force_n", "Force to advance through a microcatheter", 0.0, "N",
             "model limit", _published("insertion_force_n", wire),
             "the navigation wall is frictionless")
+        row("hand_push_limit_n", "Largest push before the hand's grip slips", hand_push_limit_n(),
+            "N", "model parameter", _published("insertion_force_n", wire),
+            "compared with the force real operators need to advance the wire; wall forces in "
+            "Lumen's runs are set by this push")
     return {
         "wire": wire,
         "diameter_mm": 2.0 * radius_mm,

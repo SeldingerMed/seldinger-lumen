@@ -47,6 +47,22 @@ def test_the_sheet_reports_where_lumen_misses_the_data():
     assert any("frictionless" in a for a in sheet["assumptions"])
 
 
+def test_the_hand_constants_are_the_simulators_defaults():
+    import inspect
+
+    from lumen.envs.tree_nav import TreeNavEnv
+    from lumen.newton.sim import NewtonGuidewireSim
+    from lumen.wire_data import GRIP_STRAIN, STRETCH_STIFFNESS, hand_push_limit_n
+
+    assert inspect.signature(TreeNavEnv).parameters["grip_strain"].default == GRIP_STRAIN
+    pytest.importorskip("warp")
+    assert (inspect.signature(NewtonGuidewireSim).parameters["stretch_stiffness"].default
+            == STRETCH_STIFFNESS)
+    row = _row(wire_sheet("micro"), "hand_push_limit_n")
+    assert row["lumen"] == pytest.approx(hand_push_limit_n()) == pytest.approx(1.33, abs=0.01)
+    assert row["basis"] == "model parameter" and row["within_published_range"] is False
+
+
 def test_every_published_value_names_a_source():
     for wire in WIRES:
         sheet = wire_sheet(wire)
