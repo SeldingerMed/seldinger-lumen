@@ -162,10 +162,10 @@ def wire_sheet(wire: str) -> dict:
         row("insertion_force_n", "Force to advance through a microcatheter", 0.0, "N",
             "model limit", _published("insertion_force_n", wire),
             "the navigation wall is frictionless")
-        row("hand_push_limit_n", "Largest push before the hand's grip slips", hand_push_limit_n(),
-            "N", "model parameter", _published("insertion_force_n", wire),
-            "compared with the force real operators need to advance the wire; wall forces in "
-            "Lumen's runs are set by this push")
+    row("hand_push_limit_n", "Largest push before the hand's grip slips", hand_push_limit_n(),
+        "N", "model parameter", _published("insertion_force_n", wire),
+        "compared with the force real operators need to advance the wire; wall forces in "
+        "Lumen's runs are set by this push")
     return {
         "wire": wire,
         "diameter_mm": 2.0 * radius_mm,

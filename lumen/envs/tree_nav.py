@@ -730,6 +730,7 @@ class TreeNavEnv:
             "wall_load_max": 0.0, "wall_load_sum": 0.0,
             "wall_pressure_max": 0.0, "wall_load_impulse": 0.0,
             "wall_load_units": "sim_units", "wall_force_n": 0.0,
+            "hub_turn": float(self._hub_turn),
             "success": False, "diverged": True, "off_route": True}
 
     def step(self, action):

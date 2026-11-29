@@ -330,6 +330,7 @@ def test_a_diverged_step_is_off_the_route_and_never_a_reach():
     env._step_pen = 0.0
     _, _, terminated, _, info = env.step([0.0, 0.0])
     assert terminated and info["diverged"] and info["off_route"] and not info["success"]
+    assert info["wall_force_n"] == 0.0 and info["hub_turn"] == 0.0       # same keys as a step
     step = SimpleNamespace(kinematics={"tip_s": info["tip_mm"], "on_route": 0.0})
     ep = SimpleNamespace(steps=[step], outcome=SimpleNamespace(final_dist=0.0, success=False))
     assert _tip_target(ep, {"target_s": 10.0, "success_tol": 2.5})["success"] is False
