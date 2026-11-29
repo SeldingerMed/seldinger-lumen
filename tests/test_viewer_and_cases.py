@@ -73,6 +73,18 @@ def test_a_shipped_case_picks_the_wire_an_operator_would_use():
                           wire="micro").wire == "micro"
 
 
+def test_a_shipped_case_parks_the_guide_catheter_where_an_operator_would():
+    """On a head and neck scan the wire starts above the guide parked high in the neck, not at
+    the aortic arch; a caller can still drive the whole way from the entry."""
+    _solver()
+    env = cases.make_env("head-neck-cta", "left middle cerebral artery", max_steps=3, settle_steps=0)
+    whole = cases.make_env("head-neck-cta", "left middle cerebral artery", max_steps=3,
+                           settle_steps=0, guide_radius_mm=None)
+    assert env.L < 0.5 * whole.L
+    assert float(np.mean(env.tree.edges[env.route[0]].lf.R)) < 2.5
+    assert any(float(np.mean(whole.tree.edges[i].lf.R)) >= 5.0 for i in whole.route)
+
+
 # ------------------------------------------------------------------ meshes
 def test_compact_surface_round_trips_within_storage_precision(tmp_path):
     rng = np.random.default_rng(0)

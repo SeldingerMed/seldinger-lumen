@@ -29,6 +29,18 @@ All notable changes to this project are documented here. The format follows
   along the wall; the aorta case's left iliac route now reaches its end. Recorded runs note
   the wire.
 
+### Changed
+- A shipped case or an imported scan parks the guide catheter where an operator would
+  (`guide_radius_mm="auto"`, now the default of `cases.make_env`, `lumen.scan.make_env` and
+  `lumen view --run`): as far up the route as a neuro guide goes (vessels at least 2.5 mm in
+  radius, so high in the internal carotid or a vertebral), else as far as a 5 mm guide goes,
+  else none for a route of wide vessels only. Before, the wire started at the scan's entry,
+  so on a head and neck scan a 30 mm microwire crossed the arch and the whole neck on its own.
+  On the 36 real-scan routes (probing policy, 400 steps) 24 targets are reached instead of 14,
+  every route stays under 0.3 mm of wall overlap (worst 0.28 mm), and 9 wide-vessel routes that
+  could not run with a 5 mm guide now run. `guide_radius_mm=None` keeps the old start;
+  generated anatomy is unchanged.
+
 ### Fixed
 - A tip pulled back far behind where it was last tracked is found again. Route progress
   believed a new reading only within 10 mm of the last one (so a tip that went through a

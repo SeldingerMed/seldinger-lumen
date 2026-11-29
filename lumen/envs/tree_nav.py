@@ -75,6 +75,44 @@ def guide_start(tree: VascularTree, route: list[int], start_node: str, guide_rad
     return start
 
 
+# ``guide_radius_mm="auto"``: the guide catheter goes as far up the route as a neuro guide
+# (vessels at least 2.5 mm in radius: the internal carotid below the skull base, a vertebral)
+# goes, else as far as a 5 mm one (the aorta, the iliacs), else there is none (a route of wide
+# vessels only, crossed on the wire itself).
+GUIDE_AUTO_MM = (2.5, 5.0)
+# the smallest simulated wire: a shaft and a shaped tip, in WIRE_SEG_MM segments
+MIN_WIRE_NODES = 5
+
+
+def _wire_fit(length_mm: float) -> int:
+    """How many wire nodes a route of ``length_mm`` holds when the wire is laid along it."""
+    return int((length_mm - 1.0) // WIRE_SEG_MM) + 1
+
+
+def auto_guide_start(tree: VascularTree, route: list[int], start_node: str) -> str:
+    """Where the wire starts with the guide parked as an operator would (``GUIDE_AUTO_MM``): the
+    first guide size that leaves the wire some of the route to navigate and enough of it to lay
+    the smallest wire (``MIN_WIRE_NODES``), else ``start_node``. Wide vessels at the far end of
+    the route (an aneurysm sac past a narrower stretch) are the wire's to reach: the guide is
+    parked as ``guide_start`` would park it on the route up to the last narrower vessel, and a
+    route that is this wide all the way (nothing for the wire) tries the next size."""
+    target = start_node
+    for ei in route:
+        e = tree.edges[ei]
+        target = e.node_b if e.node_a == target else e.node_a
+    for radius in GUIDE_AUTO_MM:
+        upto = len(route)
+        while upto and float(np.mean(tree.edges[route[upto - 1]].lf.R)) >= radius:
+            upto -= 1
+        if not upto:
+            continue
+        start = guide_start(tree, route[:upto], start_node, radius)
+        rest = tree.route(target, start)
+        if _wire_fit(CenterlineFrame(_route_polyline(tree, rest, start)).length) >= MIN_WIRE_NODES:
+            return start
+    return start_node
+
+
 # A tip pressed into the wall by up to the contact margin is still in the vessel.
 WALL_TOL_MM = 0.5
 
@@ -105,7 +143,7 @@ class TreeNavEnv:
                  safety_max_pen=0.3, blend_len=4.0, terminate_on_unsafe: bool = False,
                  device=None, device_radius_mm: float | None = None, density: float | None = None,
                  feed_stop_pen_mm: float | None = 0.2, wall_stiffness: float = 6.0e3,
-                 wire_nodes: int | None = None, guide_radius_mm: float | None = None,
+                 wire_nodes: int | None = None, guide_radius_mm: float | str | None = None,
                  substep_ms: float = 2.5, bend_damping: float = 0.05, tip_deg: float = 45.0,
                  support_gap_mm: float = 20.0, contain_tol_mm: float | None = 0.3,
                  settle_steps: int = 10, quasi_static: bool = True,
@@ -126,6 +164,9 @@ class TreeNavEnv:
         ``wire_nodes`` sets the simulated distal wire (2 mm segments). ``guide_radius_mm`` parks
         a guide catheter in the route: the wire starts beyond the last route vessel at least
         this wide (see ``guide_start``); a route that ends in such a vessel raises ValueError.
+        ``"auto"`` parks it as an operator would (see ``auto_guide_start``); it never refuses a
+        route the way a fixed radius does, though a ``wire_nodes`` that does not fit the route
+        left past the guide still raises.
         None starts the wire at ``start_node``, by default the asset's spawn point; a scan with
         several cut inflow arteries enters through the one nearest the target (see
         ``lumen.scan.pipeline.access_nodes``).
@@ -201,7 +242,12 @@ class TreeNavEnv:
             raise ValueError("target_node must differ from start_node (empty route)")
         self.target_node = target_node
         self.route = self.tree.route(target_node, self.start_node)
-        if guide_radius_mm is not None:
+        if isinstance(guide_radius_mm, str):
+            if guide_radius_mm != "auto":
+                raise ValueError("guide_radius_mm must be None, \"auto\" or a radius in mm")
+            self.start_node = auto_guide_start(self.tree, self.route, self.start_node)
+            self.route = self.tree.route(target_node, self.start_node)
+        elif guide_radius_mm is not None:
             start = guide_start(self.tree, self.route, self.start_node, float(guide_radius_mm))
             if start is None:
                 raise ValueError(f"route to {target_node!r} never narrows below the guide "
@@ -253,11 +299,11 @@ class TreeNavEnv:
         self.grip_strain = None if grip_strain is None else float(grip_strain)
         # The wire is laid along the route at reset, so it must fit: 16 nodes (30 mm), or as
         # many 2 mm segments as fit a shorter route.
-        fit = int((self.L - 1.0) // WIRE_SEG_MM) + 1
+        fit = _wire_fit(self.L)
         if wire_nodes is None:
             wire_nodes = min(16, fit)
         self.wire_nodes = int(wire_nodes)
-        if self.wire_nodes < 5:
+        if self.wire_nodes < MIN_WIRE_NODES:
             raise ValueError("wire_nodes must be at least 5 (a shaft and a shaped tip); a route "
                              f"of {self.L:.1f} mm holds {fit}")
         if self.wire_nodes > fit:

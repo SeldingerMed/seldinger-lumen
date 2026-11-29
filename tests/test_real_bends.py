@@ -9,7 +9,8 @@ import pytest
 from lumen.assets import procedural
 from lumen.assets.schema import Asset, DeviceSpawn, Frame, Node
 from lumen.core.lumen_field import LumenField
-from lumen.envs.tree_nav import TreeNavEnv, guide_start
+from lumen.core.tree import VascularTree
+from lumen.envs.tree_nav import TreeNavEnv, auto_guide_start, guide_start
 from lumen.viewer.scene import resolve
 
 
@@ -132,6 +133,57 @@ def test_a_guide_catheter_starts_the_wire_beyond_the_wide_vessels():
         TreeNavEnv(asset, target_node="descending_out", guide_radius_mm=3.0)
     # a guide wider than every vessel on the route stays at the entry
     assert guide_start(full.tree, full.route, full.start_node, 100.0) == full.start_node
+
+
+def _chain_asset(*radii, last_mm: float = 40.0) -> Asset:
+    """Straight vessels in a row, 40 mm each (the last ``last_mm``), from "n0" (the entry) to
+    "n<len>"."""
+    ends = np.r_[0.0, np.cumsum([40.0] * (len(radii) - 1) + [last_mm])]
+    nodes = [Node(f"n{i}", (0.0, 0.0, float(z))) for i, z in enumerate(ends)]
+    edges = []
+    for i, r in enumerate(radii):
+        z = np.linspace(ends[i], ends[i + 1], 41)
+        pts = np.stack([np.zeros_like(z), np.zeros_like(z), z], axis=1)
+        edges.append(_edge(f"e{i}", f"n{i}", f"n{i + 1}", pts, r))
+    return Asset(frame=Frame(), nodes=nodes, edges=edges, device_spawn=DeviceSpawn(node_id="n0"))
+
+
+def _chain(*radii, last_mm: float = 40.0) -> VascularTree:
+    return VascularTree(_chain_asset(*radii, last_mm=last_mm))
+
+
+@pytest.mark.parametrize("radii, start", [
+    ((6.0, 3.0, 1.5), "n2"),        # a neuro guide goes up to the 3 mm vessel's far end
+    ((6.0, 1.5, 1.0), "n1"),        # nothing 2.5-5 mm: the 5 mm guide stops after the aorta
+    ((6.0, 3.0), "n1"),             # a 2.5 mm guide would reach the target: the 5 mm one
+    ((6.0, 5.5), "n0"),             # wide vessels only: no guide, the wire crosses them
+    ((1.5, 1.0), "n0"),             # narrow from the entry: nothing for a guide to cross
+    ((2.85, 2.2, 2.5, 4.2), "n1"),  # ends wide past a narrow stretch (an aneurysm sac): the
+                                    # neuro guide stops before the narrow stretch
+    ((6.0, 1.5, 6.0), "n1"),        # the same with a 5 mm guide
+])
+def test_the_auto_guide_is_parked_as_far_up_as_a_guide_goes_and_leaves_the_wire_a_way(radii, start):
+    tree = _chain(*radii)
+    target = f"n{len(radii)}"
+    assert auto_guide_start(tree, tree.route(target, "n0"), "n0") == start
+
+
+def test_the_auto_guide_leaves_the_wire_enough_route_to_lay_the_smallest_wire():
+    """A neuro guide parked 6 mm short of the target would leave too little route for the
+    smallest wire (five 2 mm nodes): the 5 mm guide is parked instead, and the env builds."""
+    tree = _chain(6.0, 3.0, 1.5, last_mm=6.0)
+    assert guide_start(tree, tree.route("n3", "n0"), "n0", 2.5) == "n2"     # the short stop
+    assert auto_guide_start(tree, tree.route("n3", "n0"), "n0") == "n1"
+    _solver()
+    env = TreeNavEnv(_chain_asset(6.0, 3.0, 1.5, last_mm=6.0), target_node="n3",
+                     guide_radius_mm="auto", settle_steps=0)
+    assert env.start_node == "n1" and env.wire_nodes >= 5
+
+
+def test_an_unknown_guide_word_is_refused():
+    _solver()
+    with pytest.raises(ValueError, match='must be None, "auto" or a radius'):
+        TreeNavEnv(resolve("arch").asset, target_node="carotid_out", guide_radius_mm="neuro")
 
 
 def test_the_pushed_end_stays_the_support_gap_behind_a_tip_that_cannot_go_on():
