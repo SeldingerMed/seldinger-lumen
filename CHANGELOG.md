@@ -30,6 +30,14 @@ All notable changes to this project are documented here. The format follows
   the wire.
 
 ### Fixed
+- A tip pulled back far behind where it was last tracked is found again. Route progress
+  believed a new reading only within 10 mm of the last one (so a tip that went through a
+  wall into a later stretch is not paid for it), and held a reading behind the tip to the
+  same limit: a tip pulled back out of a side vessel or a bend was then reported off the
+  route for good, its progress frozen, and a policy reading `off_route` kept pulling back.
+  A reading behind the last place can never overstate progress, and is now believed. On
+  the head CTA aneurysm route the probing policy's pull-backs halve. The benchmark suites
+  move to `lumen-bench/10` and `lumen-bench/heldout/8`.
 - The hand lets the wire slip instead of loading it without limit
   (`TreeNavEnv(grip_strain=0.02)`, None for the old behaviour). The hand end is driven a set
   distance and the rod stretches: with the tip caught in a bend or a side-branch mouth, a
