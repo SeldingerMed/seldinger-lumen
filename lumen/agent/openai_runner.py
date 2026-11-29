@@ -192,9 +192,8 @@ def run_model(task: AgentTask, model: str, post, *, budget_usd: float,
                 {"type": "text", "text": "Fluoroscopy after your last call."}, _image_part(image)]})
             _prune_images(messages, keep_images)
     usage["cost_usd"] = round(usage["cost_usd"], 6)
-    episode = session.episode
-    episode.usage = usage
-    return episode.to_dict()
+    session.record_usage(usage)
+    return session.episode.to_dict()
 
 
 def run_suite(tasks, model: str, post, *, budget_usd: float, out_dir=None, **kw) -> list[dict]:

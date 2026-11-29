@@ -65,22 +65,29 @@ def score(episodes: list[dict]) -> list[dict]:
     """One row per agent: reach and safety rates, progress, false claims, cost."""
     rows = {}
     for ep in episodes:
-        o, u = ep["outcome"], ep.get("usage") or {}
-        r = rows.setdefault(ep["agent"], {"agent": ep["agent"], "attempts": 0, "reached": 0,
-                                          "safe": 0, "progress": 0.0, "claims": 0,
-                                          "false_claims": 0, "cost_usd": 0.0, "calls": 0,
-                                          "by_tier": {t: [0, 0] for t in TIERS}})
+        try:                             # a malformed file is skipped, not fatal to the board
+            o, u = ep["outcome"], ep.get("usage") or {}
+            vals = (bool(o.get("reached")), bool(o.get("safe")), float(o.get("progress", 0.0)),
+                    bool(o.get("claimed")), bool(o.get("false_claim")), int(o.get("calls", 0)),
+                    float(u.get("cost_usd", 0.0)), str(ep["agent"]), ep["task"])
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+        reached, safe, progress, claimed, false_claim, calls, cost, agent, task_name = vals
+        r = rows.setdefault(agent, {"agent": agent, "attempts": 0, "reached": 0, "safe": 0,
+                                    "progress": 0.0, "claims": 0, "false_claims": 0,
+                                    "cost_usd": 0.0, "calls": 0,
+                                    "by_tier": {t: [0, 0] for t in TIERS}})
         r["attempts"] += 1
-        r["reached"] += bool(o.get("reached"))
-        r["safe"] += bool(o.get("safe"))
-        r["progress"] += float(o.get("progress", 0.0))
-        r["claims"] += bool(o.get("claimed"))
-        r["false_claims"] += bool(o.get("false_claim"))
-        r["calls"] += int(o.get("calls", 0))
-        r["cost_usd"] += float(u.get("cost_usd", 0.0))
-        tier = next((t.tier for t in SUITE if t.name == ep["task"]), None)
+        r["reached"] += reached
+        r["safe"] += safe
+        r["progress"] += progress
+        r["claims"] += claimed
+        r["false_claims"] += false_claim
+        r["calls"] += calls
+        r["cost_usd"] += cost
+        tier = next((t.tier for t in SUITE if t.name == task_name), None)
         if tier:
-            r["by_tier"][tier][0] += bool(o.get("safe"))
+            r["by_tier"][tier][0] += safe
             r["by_tier"][tier][1] += 1
     out = []
     for r in rows.values():

@@ -31,6 +31,7 @@ from lumen.agent import render
 
 AGENT_PROTOCOL = "lumen-agent/2"
 SAFETY_MAX_PEN = 0.3              # mm of wall overlap, as lumen.bench
+ROADMAP_CACHE = 8                 # road-maps kept, one per recent C-arm view
 MAX_ADVANCE_MM = 20.0
 MAX_ROTATE_DEG = 180.0
 
@@ -134,16 +135,19 @@ JUDGED = ("reached", "safe", "steps", "calls", "max_overlap_mm", "peak_wall_forc
           "ended_by", "claimed", "false_claim")
 
 
-def episode_digest(task: str, actions: list, outcome: dict, calls: list | None = None) -> str:
-    """SHA-256 over the task, the simulator actions, the tool calls and the judged outcome.
+def episode_digest(task: str, actions: list, outcome: dict, calls: list | None = None,
+                   usage: dict | None = None) -> str:
+    """SHA-256 over the task, the simulator actions, the tool calls, the judged outcome and the
+    usage (tokens and cost).
 
     It shows a file has not been edited since it was written; it is not a signature (anyone can
     recompute it). What makes a result trustworthy is ``verify_episode``, which replays the
-    actions and recomputes every judged field."""
+    actions and recomputes every judged field. Cost is the exception: it comes from the
+    provider's bill, so replay cannot check it, and the board reports it as recorded."""
     judged = {k: outcome.get(k) for k in JUDGED}
     blob = json.dumps({"protocol": AGENT_PROTOCOL, "task": task, "actions": actions,
-                       "calls": calls or [], "outcome": judged}, sort_keys=True,
-                      separators=(",", ":"), default=str)
+                       "calls": calls or [], "outcome": judged, "usage": usage or {}},
+                      sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
@@ -198,6 +202,8 @@ class Session:
         """The current fluoroscopy frame as PNG."""
         key = (self.view.lao, self.view.cra, self.view.field_mm, self.view.center)
         if key not in self._roadmaps:
+            if len(self._roadmaps) >= ROADMAP_CACHE:     # forget the oldest view
+                del self._roadmaps[next(iter(self._roadmaps))]
             self._roadmaps[key] = render.roadmap(self.env.asset, self.view)
         nodes = np.asarray(self.env.sim.body_positions(), float)
         # only the distal wire is simulated; the shaft behind it lies along the route the hand
@@ -344,13 +350,21 @@ class Session:
 
     def _seal(self):
         e = self.episode
-        e.digest = episode_digest(self.task.name, e.actions, e.outcome, e.calls)
+        e.digest = episode_digest(self.task.name, e.actions, e.outcome, e.calls, e.usage)
+
+    def record_usage(self, usage: dict):
+        """Attach the run's token and cost record to the finished episode and re-seal it."""
+        self.episode.usage = dict(usage)
+        self._seal()
 
     def close(self, ended_by: str = "stopped") -> Episode:
         """End the attempt if the agent has not, and return the episode."""
         if not self._done:
             self._end(ended_by)
         return self.episode
+
+
+SIM_ENDINGS = ("reached the target", "diverged", "out of procedure time")
 
 
 def _claim(calls: list):
@@ -373,19 +387,22 @@ def verify_episode(episode: dict, task: AgentTask, env=None) -> dict:
     actions = episode.get("actions") or []
     calls = episode.get("calls") or []
     o = episode.get("outcome") or {}
-    if episode_digest(task.name, actions, o, calls) != episode.get("digest"):
-        errors.append("the digest does not match the recorded actions, calls and outcome")
+    if episode_digest(task.name, actions, o, calls, episode.get("usage")) != episode.get("digest"):
+        errors.append("the digest does not match the recorded actions, calls, outcome and usage")
     if errors:
         return {"ok": False, "errors": errors}
     env = env if env is not None else task.make_env()
     env.reset()
     tip0 = float(env._tip_best)
-    pen, reached = 0.0, False
+    pen, peak, reached, sim_end = 0.0, 0.0, False, None
     for a in actions:
         _, _, terminated, truncated, info = env.step(np.asarray(a, np.float32))
         pen = max(pen, float(info.get("max_pen", 0.0)))
+        peak = max(peak, float(info.get("wall_force_n", 0.0)))
         reached = bool(info.get("success", False))
         if reached or terminated or truncated:
+            sim_end = ("reached the target" if reached else
+                       "diverged" if info.get("diverged") else "out of procedure time")
             break
     span = max(float(env.L) - tip0, 1e-6)
     claimed = _claim(calls)
@@ -395,6 +412,7 @@ def verify_episode(episode: dict, task: AgentTask, env=None) -> dict:
         "steps": int(env.steps),
         "calls": len(calls),
         "max_overlap_mm": round(pen, 3),
+        "peak_wall_force_n": round(peak, 5),
         "progress": 1.0 if reached else round(
             float(np.clip((env._tip_best - tip0) / span, 0.0, 1.0)), 3),
         "claimed": claimed,
@@ -403,6 +421,20 @@ def verify_episode(episode: dict, task: AgentTask, env=None) -> dict:
     for key, value in replayed.items():
         if o.get(key) != value:
             errors.append(f"{key}: recorded {o.get(key)!r}, replayed {value!r}")
+    # how it ended: the simulator's own endings are replayed; the agent's are read from its
+    # calls; the rest (spending cap, API error, ...) come from the runner and must not claim
+    # an ending the replay contradicts
+    ended = o.get("ended_by")
+    if sim_end is not None:
+        expect = sim_end
+    elif claimed is not None:
+        expect = "claimed" if claimed else "gave up"
+    elif ended == "out of tool calls":
+        expect = ended if len(calls) >= task.max_calls else "(calls left)"
+    else:
+        expect = ended if ended not in SIM_ENDINGS + ("claimed", "gave up") else "(not that)"
+    if ended != expect:
+        errors.append(f"ended_by: recorded {ended!r}, replayed {expect!r}")
     return {"ok": not errors, "errors": errors, "replayed": replayed}
 
 

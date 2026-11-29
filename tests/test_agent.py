@@ -168,20 +168,25 @@ def test_an_episode_replays_to_the_same_result_and_tampering_is_caught():
     forged["outcome"]["reached"] = True
     assert "digest" in verify_episode(forged, task, env=_arch_env())["errors"][0]
     forged["digest"] = episode_digest(task.name, forged["actions"], forged["outcome"],
-                                      forged["calls"])
+                                      forged["calls"], forged["usage"])
     res = verify_episode(forged, task, env=_arch_env())
     assert not res["ok"] and any(e.startswith("reached") for e in res["errors"])
     # every field the board ranks on is recomputed, so a re-digested forgery still fails
     for key, value in (("safe", True), ("progress", 0.99), ("claimed", True),
-                       ("false_claim", True), ("max_overlap_mm", 0.0)):
+                       ("false_claim", True), ("max_overlap_mm", 0.0),
+                       ("peak_wall_force_n", 9.0), ("ended_by", "reached the target")):
         forged = json.loads(json.dumps(ep))
         forged["outcome"][key] = value
         if ep["outcome"][key] == value:
             continue
         forged["digest"] = episode_digest(task.name, forged["actions"], forged["outcome"],
-                                          forged["calls"])
+                                          forged["calls"], forged["usage"])
         res = verify_episode(forged, task, env=_arch_env())
         assert not res["ok"] and any(e.startswith(key) for e in res["errors"]), key
+    # the cost cannot be replayed, but editing it breaks the digest
+    forged = json.loads(json.dumps(ep))
+    forged["usage"]["cost_usd"] = 0.0
+    assert "digest" in verify_episode(forged, task, env=_arch_env())["errors"][0]
 
 
 def test_a_claim_is_replayed_from_the_finish_call():
@@ -203,6 +208,9 @@ def test_a_recentred_zoom_draws_a_fresh_road_map():
     s.call("move", {"advance_mm": 15.0})
     s.call("set_view", {"field_mm": 40.0})        # same angles and field, new centre
     assert len(s._roadmaps) == 3
+    for lao in range(20):                         # and the cache stays bounded
+        s.call("set_view", {"lao_deg": lao})
+    assert len(s._roadmaps) <= 8
 
 
 # -- the model runner -----------------------------------------------------------------------
@@ -471,6 +479,8 @@ def test_the_board_ranks_safe_reach_then_progress_then_cost(tmp_path):
     for i, e in enumerate(eps):
         (tmp_path / f"{i}.json").write_text(json.dumps(e))
     (tmp_path / "junk.json").write_text("{")
+    (tmp_path / "bad.json").write_text(json.dumps({"protocol": AGENT_PROTOCOL, "agent": "z",
+                                                   "task": "x", "outcome": None}))
     rows = suite.score(suite.load_episodes(tmp_path))
     assert [r["agent"] for r in rows] == ["a", "b", "c"]
     assert rows[1]["false_claim_rate"] == 0.5 and rows[0]["false_claim_rate"] is None
