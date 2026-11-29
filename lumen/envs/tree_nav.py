@@ -125,6 +125,10 @@ WALL_TOL_MM = 0.5
 # its tip slides along the wall; an operator crosses the aorta, the iliacs and the arch
 # vessels on a 0.035 inch wire and keeps the microwire for the arteries beyond.
 WIRES = {"micro": (0.2, 50.0), "0.035": (0.45, 900.0)}
+# Real microwires stiffen within a few centimetres of the tip (phenox three-point bending,
+# lumen.wire_data). The microwire keeps its tip stiffness for 10 mm, then ramps to this
+# factor at 30 mm, the end of the simulated length: (factor, soft_mm, full_mm).
+WIRE_GRADE = {"micro": (2.5, 10.0, 30.0)}
 # ``wire="auto"`` takes the 0.035 inch wire when every vessel of the route is at least this
 # wide (mean lumen radius, as ``guide_start`` measures it), else the microwire.
 WIDE_ROUTE_MIN_R_MM = 3.0
@@ -227,7 +231,8 @@ class TreeNavEnv:
         ``wire`` is the guidewire, a key of ``WIRES`` (``"micro"``, the default, or
         ``"0.035"``) or ``"auto"`` for the one an operator would use on the route
         (``pick_wire``). ``device_radius_mm`` and ``bend_stiffness`` override the wire's
-        radius and bending stiffness."""
+        radius and bending stiffness; a ``bend_stiffness`` override is uniform along the wire,
+        while the preset microwire stiffens away from its tip (``WIRE_GRADE``)."""
         terminate_on_unsafe = validate_boolean(
             terminate_on_unsafe,
             "terminate_on_unsafe",
@@ -291,6 +296,7 @@ class TreeNavEnv:
         self.device_radius_mm = float(WIRES[wire][0] if device_radius_mm is None
                                       else device_radius_mm)
         self.bend_stiffness = float(WIRES[wire][1] if bend_stiffness is None else bend_stiffness)
+        self.bend_grade = WIRE_GRADE.get(wire) if bend_stiffness is None else None
         if not (np.isfinite(self.bend_stiffness) and self.bend_stiffness > 0):
             raise ValueError("bend_stiffness must be finite and positive")
         self.density = 1.0e-2 if density is None else float(density)
@@ -582,7 +588,8 @@ class TreeNavEnv:
                                           device=self.device, tree=self.tree,
                                           route_centerline=np.asarray(self.route_frame.points),
                                           density=self.density,
-                                          bend_stiffness=self.bend_stiffness)
+                                          bend_stiffness=self.bend_stiffness,
+                                          bend_grade=self.bend_grade)
             self._settle()
         self.sim.reset()
         self.steps = 0
