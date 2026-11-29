@@ -1,0 +1,358 @@
+"""Lumen for agents: rendering, the session's tools, the model runner, MCP, the suite."""
+
+import io
+import json
+import struct
+import zlib
+
+import numpy as np
+import pytest
+
+from lumen.agent import render
+from lumen.agent.session import AgentTask, Session, episode_digest, verify_episode
+
+
+# -- rendering ------------------------------------------------------------------------------
+
+def test_c_arm_angles_follow_the_viewer_convention():
+    assert np.allclose(render.view_direction(0, 0), [0, -1, 0])          # AP: intensifier in front
+    assert np.allclose(render.view_direction(90, 0), [1, 0, 0])          # LAO 90: patient left
+    assert np.allclose(render.view_direction(0, 90), [0, 0, 1])          # cranial
+    v = render.View(0.0, 0.0, (0, 0, 0), 100.0, size=100)
+    (col_r, row_r), (col_up, row_up) = v.project([[-10, 0, 0], [0, 0, 10]])
+    assert col_r < 50 and row_up < 50          # patient right on the left, superior at the top
+
+
+def test_frames_are_valid_png():
+    img = (np.arange(12 * 7) % 256).astype(np.uint8).reshape(7, 12)
+    data = render.png(img)
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    w, h = struct.unpack(">II", data[16:24])
+    assert (w, h) == (12, 7)
+    idat = data[data.index(b"IDAT") + 4:data.index(b"IEND") - 8]
+    rows = zlib.decompress(idat)
+    assert len(rows) == 7 * (12 + 1)
+    assert rows[1:13] == img[0].tobytes()
+
+
+def test_the_wire_and_vessels_darken_the_frame():
+    class Edge:
+        id = "e"
+
+    class Field:
+        s = np.array([0.0, 40.0])
+        R = np.full((2, 4), 2.0)
+
+    class Asset:
+        edges = [Edge()]
+
+        def edge_arrays(self, e):
+            return np.array([[0, 0, -20.0], [0, 0, 20.0]]), Field()
+
+    v = render.View(0.0, 0.0, (0, 0, 0), 60.0, size=120)
+    base = render.roadmap(Asset(), v)
+    assert base[60, 60] < base[60, 10] == pytest.approx(render.BACKGROUND)
+    img = render.frame(base, v, [[0, 0, -10.0], [0, 0, 10.0]], target=[0, 0, 15.0], seed=3)
+    assert img[60, 60] < 60 < img[60, 10]                    # the wire is dark, tissue light
+    assert np.array_equal(img, render.frame(base, v, [[0, 0, -10.0], [0, 0, 10.0]],
+                                            target=[0, 0, 15.0], seed=3))
+
+
+# -- the session ----------------------------------------------------------------------------
+
+def _solver():
+    pytest.importorskip("warp")
+    pytest.importorskip("newton")
+
+
+def _arch_task(max_calls=60, max_steps=60):
+    return AgentTask("arch-carotid", "synthetic arch", "carotid", "easy", max_steps=max_steps,
+                     max_calls=max_calls)
+
+
+def _arch_env(max_steps=60):
+    from lumen.envs.tree_nav import TreeNavEnv
+    from lumen.viewer.scene import resolve
+
+    return TreeNavEnv(resolve("arch").asset, target_node="carotid_out", max_steps=max_steps)
+
+
+def _session(**kw):
+    _solver()
+    task = _arch_task(**kw)
+    return Session(task, agent="test", env=_arch_env(task.max_steps))
+
+
+def test_a_move_is_spread_over_simulator_steps():
+    s = _session()
+    first = s.start()
+    assert first["image_png"][:4] == b"\x89PNG" and "Wire fed in 0 mm" in first["text"]
+    s.call("move", {"advance_mm": 6.0, "rotate_deg": 90.0})
+    # 6 mm at 2 mm a step, and 90 deg at max_twist (1 rad) a step: three steps carry both
+    assert len(s.episode.actions) == 3
+    assert np.allclose(s.episode.actions[0], [1.0, np.radians(90) / 3 / s.env.max_twist])
+    out = s.call("move", {"advance_mm": 4.0})
+    assert "Wire fed in" in out["text"] and "turned +90 deg" in out["text"]
+    assert out["image_png"][:4] == b"\x89PNG"
+
+
+def test_the_frame_shows_the_wire_back_to_the_entry():
+    import zlib as _z
+
+    s = _session()
+    s.start()
+    s.call("move", {"advance_mm": 20.0})
+    png = s.image()
+    raw = _z.decompress(png[png.index(b"IDAT") + 4:png.index(b"IEND") - 8])
+    img = np.frombuffer(raw, np.uint8).reshape(s.size, s.size + 1)[:, 1:]
+    route = s.env.route_frame
+    behind = np.asarray(route.points)[np.asarray(route.cum_s) < s._base_s() - 4.0]
+    assert len(behind) >= 2                                  # the base has left the entry
+    col, row = np.round(s.view.project(behind[len(behind) // 2])[0]).astype(int)
+    assert img[row - 1:row + 2, col - 1:col + 2].min() < 80  # the shaft is drawn there
+
+
+def test_the_view_changes_without_using_procedure_time():
+    s = _session()
+    s.start()
+    out = s.call("set_view", {"lao_deg": 30, "cra_deg": -20})
+    assert s.episode.actions == [] and "LAO 30, caudal 20" in out["text"]
+    out = s.call("set_view", {"lao_deg": -45, "field_mm": 30})
+    assert "RAO 45" in out["text"] and "30 mm field" in out["text"]
+
+
+def test_bad_calls_are_explained_and_cost_a_call():
+    s = _session()
+    s.start()
+    for name, args, words in (("move", {"advance_mm": "far"}, "advance_mm must be a number"),
+                              ("move", {"advance_mm": float("nan")}, "finite"),
+                              ("fly", {}, "no tool called 'fly'"),
+                              ("finish", {"reached": "yes"}, "true or false"),
+                              ("move", {"_unparsed": "{"}, "not a JSON object")):
+        out = s.call(name, args)
+        assert words in out["text"] and not out["done"]
+    assert len(s.episode.calls) == 5 and s.episode.actions == []
+    s.call("move", {"advance_mm": 500})                      # clipped to the per-call limit
+    assert len(s.episode.actions) == 10
+
+
+def test_a_false_claim_of_success_is_recorded():
+    s = _session()
+    s.start()
+    s.call("move", {"advance_mm": 2.0})
+    out = s.call("finish", {"reached": True})
+    o = s.episode.outcome
+    assert out["done"] and o["claimed"] and not o["reached"] and o["false_claim"]
+    assert s.call("move", {"advance_mm": 2.0})["done"]           # nothing moves afterwards
+    assert len(s.episode.actions) == 1
+
+
+def test_the_attempt_ends_when_the_calls_run_out():
+    s = _session(max_calls=3)
+    s.start()
+    for _ in range(3):
+        out = s.call("set_view", {"lao_deg": 10})
+    assert out["done"] and s.episode.outcome["ended_by"] == "out of tool calls"
+
+
+def test_an_episode_replays_to_the_same_result_and_tampering_is_caught():
+    s = _session()
+    s.start()
+    s.call("move", {"advance_mm": 10.0, "rotate_deg": 45.0})
+    s.call("move", {"advance_mm": -4.0})
+    ep = s.close().to_dict()
+    task = _arch_task()
+    assert verify_episode(ep, task, env=_arch_env())["ok"]
+    forged = json.loads(json.dumps(ep))
+    forged["outcome"]["reached"] = True
+    assert "digest" in verify_episode(forged, task, env=_arch_env())["errors"][0]
+    forged["digest"] = episode_digest(task.name, forged["actions"], forged["outcome"])
+    res = verify_episode(forged, task, env=_arch_env())
+    assert not res["ok"] and any(e.startswith("reached") for e in res["errors"])
+
+
+# -- the model runner -----------------------------------------------------------------------
+
+def _reply(*calls, cost=0.01, content=""):
+    tool_calls = [{"id": f"c{i}", "type": "function",
+                   "function": {"name": n, "arguments": json.dumps(a)}}
+                  for i, (n, a) in enumerate(calls)]
+    msg = {"role": "assistant", "content": content, **({"tool_calls": tool_calls} if calls else {})}
+    usage = {"prompt_tokens": 1000, "completion_tokens": 50}
+    if cost is not None:
+        usage["cost"] = cost
+    return {"choices": [{"message": msg}], "usage": usage}
+
+
+class _Model:
+    def __init__(self, replies):
+        self.replies, self.payloads = list(replies), []
+
+    def __call__(self, payload):
+        self.payloads.append(json.loads(json.dumps(payload)))
+        return self.replies.pop(0)
+
+
+def test_a_model_drives_the_wire_and_its_claim_is_judged():
+    _solver()
+    from lumen.agent.openai_runner import run_model
+
+    model = _Model([_reply(("move", {"advance_mm": 4})), _reply(("set_view", {"lao_deg": 30})),
+                    _reply(), _reply(("move", {"advance_mm": 2}), ("finish", {"reached": True}))])
+    ep = run_model(_arch_task(), "test/model", model, budget_usd=1.0, env=_arch_env(),
+                   keep_images=2)
+    o, u = ep["outcome"], ep["usage"]
+    assert o["false_claim"] and len(ep["actions"]) == 3 and o["calls"] == 4
+    assert u["model_turns"] == 4 and u["cost_usd"] == pytest.approx(0.04)
+    first = model.payloads[0]
+    assert [t["function"]["name"] for t in first["tools"]] == ["move", "set_view", "finish"]
+    assert first["messages"][1]["content"][1]["image_url"]["url"].startswith("data:image/png")
+    last = model.payloads[-1]["messages"]
+    images = [p for m in last if isinstance(m.get("content"), list) for p in m["content"]
+              if p.get("type") == "image_url"]
+    assert len(images) == 2                                  # older frames were dropped
+    assert any(m["role"] == "user" and m["content"] == "Reply with a tool call: move, "
+               "set_view or finish." for m in last)
+
+
+def test_the_spending_cap_stops_the_run():
+    _solver()
+    from lumen.agent.openai_runner import Prices, run_model
+
+    model = _Model([_reply(("move", {"advance_mm": 2}), cost=0.6)] * 5)
+    ep = run_model(_arch_task(), "m", model, budget_usd=1.0, env=_arch_env())
+    assert ep["outcome"]["ended_by"] == "spending cap reached"
+    assert ep["usage"]["model_turns"] == 2 and ep["usage"]["cost_usd"] == pytest.approx(1.2)
+    # an endpoint that reports no cost needs prices, or the attempt stops
+    ep = run_model(_arch_task(), "m", _Model([_reply(("move", {}), cost=None)]), budget_usd=1.0,
+                   env=_arch_env())
+    assert ep["outcome"]["ended_by"] == "cost unknown"
+    ep = run_model(_arch_task(), "m", _Model([_reply(("move", {}), cost=None),
+                                              _reply(("finish", {"reached": False}), cost=None)]),
+                   budget_usd=1.0, env=_arch_env(), prices=Prices(4.0, 20.0))
+    assert ep["usage"]["cost_usd"] == pytest.approx(2 * (1000 * 4 + 50 * 20) / 1e6)
+    assert ep["outcome"]["ended_by"] == "gave up"
+
+
+def test_a_model_that_stops_calling_tools_ends_the_attempt():
+    _solver()
+    from lumen.agent.openai_runner import run_model
+
+    ep = run_model(_arch_task(), "m", _Model([_reply()] * 3), budget_usd=1.0, env=_arch_env())
+    assert ep["outcome"]["ended_by"] == "stopped calling tools"
+
+    def broken(payload):
+        raise RuntimeError("HTTP 401 from example")
+
+    ep = run_model(_arch_task(), "m", broken, budget_usd=1.0, env=_arch_env())
+    assert ep["outcome"]["ended_by"] == "API error" and ep["usage"]["error"].startswith("HTTP 401")
+
+
+def test_the_suite_shares_one_cap(tmp_path):
+    _solver()
+    from lumen.agent.openai_runner import run_suite
+
+    tasks = [_arch_task(), _arch_task()]
+    model = _Model([_reply(("finish", {"reached": False}), cost=0.7)] * 3)
+    eps = run_suite(tasks, "a/b", model, budget_usd=1.0, out_dir=tmp_path,
+                    env=_arch_env())
+    assert len(eps) == 2 and eps[1]["usage"]["budget_usd"] == pytest.approx(0.3)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a__b--arch-carotid.json"]
+
+
+# -- MCP ------------------------------------------------------------------------------------
+
+def _server(tmp_path):
+    from lumen.agent.mcp import Server
+
+    return Server(agent="client", out_dir=str(tmp_path),
+                  session_factory=lambda t: Session(_arch_task(), agent="client",
+                                                    env=_arch_env()))
+
+
+def test_an_mcp_client_lists_tools_and_drives_the_wire(tmp_path):
+    _solver()
+    server = _server(tmp_path)
+    init = server.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                          "params": {"protocolVersion": "2025-06-18"}})
+    assert init["result"]["capabilities"] == {"tools": {}}
+    assert server.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
+    names = [t["name"] for t in server.handle({"jsonrpc": "2.0", "id": 2,
+                                               "method": "tools/list"})["result"]["tools"]]
+    assert names == ["list_tasks", "start_task", "move", "set_view", "finish"]
+
+    def call(name, args, i=[10]):
+        i[0] += 1
+        return server.handle({"jsonrpc": "2.0", "id": i[0], "method": "tools/call",
+                              "params": {"name": name, "arguments": args}})["result"]
+
+    assert call("move", {})["isError"]                       # no task yet
+    assert call("start_task", {"task": "nope"})["isError"]
+    started = call("start_task", {"task": "tof-left-mca"})
+    assert [c["type"] for c in started["content"]] == ["text", "image"]
+    moved = call("move", {"advance_mm": 4})
+    assert not moved["isError"] and moved["content"][1]["mimeType"] == "image/png"
+    assert call("move", {"advance_mm": "x"})["isError"]
+    done = call("finish", {"reached": False})
+    assert "Judged by the simulator: not reached" in done["content"][0]["text"]
+    saved = json.loads((tmp_path / "client--arch-carotid.json").read_text())
+    assert saved["outcome"]["ended_by"] == "gave up" and len(saved["actions"]) == 2
+    err = server.handle({"jsonrpc": "2.0", "id": 99, "method": "resources/list"})
+    assert err["error"]["code"] == -32601
+
+
+def test_the_mcp_stream_carries_only_protocol_messages(tmp_path, capsys):
+    from lumen.agent.mcp import serve
+
+    server = _server(tmp_path)
+    lines = io.StringIO("\n".join([
+        json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}),
+        "not json",
+        json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                    "params": {"name": "list_tasks", "arguments": {}}}),
+    ]) + "\n")
+    out = io.StringIO()
+    serve(server, stdin=lines, stdout=out)
+    replies = [json.loads(x) for x in out.getvalue().splitlines()]
+    assert replies[0] == {"jsonrpc": "2.0", "id": 1, "result": {}}
+    assert replies[1]["error"]["code"] == -32700
+    assert "tof-left-mca" in replies[2]["result"]["content"][0]["text"]
+    assert capsys.readouterr().out == ""
+
+
+# -- the suite ------------------------------------------------------------------------------
+
+def test_every_task_names_a_shipped_case_and_vessel():
+    from lumen import cases
+    from lumen.agent.suite import SUITE, TIERS
+
+    assert len({t.name for t in SUITE}) == len(SUITE)
+    assert {t.tier for t in SUITE} == set(TIERS)
+    for t in SUITE:
+        _, names = cases.load(t.case)
+        assert t.target in names["vessels"], (t.name, t.target)
+
+
+def test_the_board_ranks_safe_reach_then_progress_then_cost(tmp_path):
+    from lumen.agent import suite
+
+    def ep(agent, task, reached, progress, cost=0.0, claimed=None):
+        return {"protocol": "lumen-agent/1", "agent": agent, "task": task,
+                "outcome": {"reached": reached, "safe": reached, "progress": progress,
+                            "calls": 3, "claimed": claimed,
+                            "false_claim": bool(claimed) and not reached},
+                "usage": {"cost_usd": cost}}
+
+    eps = [ep("a", "tof-left-mca", True, 1.0, 2.0), ep("a", "tof-right-mca", False, 0.4, 2.0),
+           ep("b", "tof-left-mca", True, 1.0, 1.0, claimed=True),
+           ep("b", "tof-right-mca", False, 0.2, 1.0, claimed=True),
+           ep("c", "neck-left-cca", False, 0.9)]
+    for i, e in enumerate(eps):
+        (tmp_path / f"{i}.json").write_text(json.dumps(e))
+    (tmp_path / "junk.json").write_text("{")
+    rows = suite.score(suite.load_episodes(tmp_path))
+    assert [r["agent"] for r in rows] == ["a", "b", "c"]
+    assert rows[1]["false_claim_rate"] == 0.5 and rows[0]["false_claim_rate"] is None
+    assert rows[0]["by_tier"]["hard"] == [1, 1] and rows[0]["by_tier"]["open"] == [0, 1]
+    table = suite.board(rows)
+    assert "| a | 1/2 | 1/2 | 0.70 | - | - | 1/1 | 0/1 | - | 4.00 |" in table
