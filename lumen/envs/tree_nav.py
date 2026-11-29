@@ -80,15 +80,30 @@ def guide_start(tree: VascularTree, route: list[int], start_node: str, guide_rad
 # goes, else as far as a 5 mm one (the aorta, the iliacs), else there is none (a route of wide
 # vessels only, crossed on the wire itself).
 GUIDE_AUTO_MM = (2.5, 5.0)
+# the smallest simulated wire: a shaft and a shaped tip, in WIRE_SEG_MM segments
+MIN_WIRE_NODES = 5
+
+
+def _wire_fit(length_mm: float) -> int:
+    """How many wire nodes a route of ``length_mm`` holds when the wire is laid along it."""
+    return int((length_mm - 1.0) // WIRE_SEG_MM) + 1
 
 
 def auto_guide_start(tree: VascularTree, route: list[int], start_node: str) -> str:
     """Where the wire starts with the guide parked as an operator would (``GUIDE_AUTO_MM``): the
     first guide size that leaves the wire some of the route to navigate (``guide_start`` gives
-    None when the guide would reach the target), else ``start_node``."""
+    None when the guide would reach the target) and enough of it to lay the smallest wire
+    (``MIN_WIRE_NODES``), else ``start_node``."""
+    target = start_node
+    for ei in route:
+        e = tree.edges[ei]
+        target = e.node_b if e.node_a == target else e.node_a
     for radius in GUIDE_AUTO_MM:
         start = guide_start(tree, route, start_node, radius)
-        if start is not None:
+        if start is None:
+            continue
+        rest = tree.route(target, start)
+        if _wire_fit(CenterlineFrame(_route_polyline(tree, rest, start)).length) >= MIN_WIRE_NODES:
             return start
     return start_node
 
@@ -277,11 +292,11 @@ class TreeNavEnv:
         self.grip_strain = None if grip_strain is None else float(grip_strain)
         # The wire is laid along the route at reset, so it must fit: 16 nodes (30 mm), or as
         # many 2 mm segments as fit a shorter route.
-        fit = int((self.L - 1.0) // WIRE_SEG_MM) + 1
+        fit = _wire_fit(self.L)
         if wire_nodes is None:
             wire_nodes = min(16, fit)
         self.wire_nodes = int(wire_nodes)
-        if self.wire_nodes < 5:
+        if self.wire_nodes < MIN_WIRE_NODES:
             raise ValueError("wire_nodes must be at least 5 (a shaft and a shaped tip); a route "
                              f"of {self.L:.1f} mm holds {fit}")
         if self.wire_nodes > fit:
