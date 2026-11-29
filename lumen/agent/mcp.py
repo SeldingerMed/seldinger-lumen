@@ -15,13 +15,13 @@ from __future__ import annotations
 
 import base64
 import json
-import os
 import sys
 
-from lumen.agent.session import TOOLS, Session
+from lumen.agent.session import TOOLS, Session, save_episode
 from lumen.agent.suite import SUITE, task
 
 PROTOCOL_VERSION = "2025-06-18"
+SUPPORTED_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 
 _CONTROL = [
     {"name": "list_tasks", "description": "List the benchmark tasks: name, case, target, tier.",
@@ -57,11 +57,7 @@ class Server:
 
     def _save(self):
         if self.out_dir and self.session is not None:
-            ep = self.session.episode
-            os.makedirs(self.out_dir, exist_ok=True)
-            name = f"{ep.agent.replace('/', '__').replace(' ', '_')}--{ep.task}.json"
-            with open(os.path.join(self.out_dir, name), "w") as fh:
-                json.dump(ep.to_dict(), fh)
+            save_episode(self.session.episode.to_dict(), self.out_dir)
 
     def call_tool(self, name: str, args: dict) -> dict:
         if name == "list_tasks":
@@ -100,7 +96,9 @@ class Server:
         params = msg.get("params") or {}
         try:
             if method == "initialize":
-                result = {"protocolVersion": params.get("protocolVersion", PROTOCOL_VERSION),
+                asked = params.get("protocolVersion")
+                result = {"protocolVersion": asked if asked in SUPPORTED_VERSIONS
+                          else PROTOCOL_VERSION,
                           "capabilities": {"tools": {}},
                           "serverInfo": {"name": "lumen", "version": _version()}}
             elif method == "ping":

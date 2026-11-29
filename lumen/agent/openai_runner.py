@@ -6,8 +6,10 @@ it receives the readout as the tool result and the new frame as an image. Only t
 ``keep_images`` frames stay in the conversation, so the context does not grow without bound.
 
 Spending is capped. OpenRouter reports each call's cost, and so does any endpoint given a price
-per million tokens; a call whose cost cannot be known stops the attempt, because a cap that
-cannot be checked is not a cap. The run stops before the call that would start past the cap.
+per million tokens; a call whose cost cannot be known (no cost and no token counts) stops the
+attempt, because a cap that cannot be checked is not a cap. The run stops before the call that
+would start past the cap. A reply that arrives but cannot be read is not retried, since it may
+already have been billed.
 The API key is read from an environment variable and never written anywhere.
 """
 
@@ -15,14 +17,13 @@ from __future__ import annotations
 
 import base64
 import json
-import os
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 
-from lumen.agent.session import BRIEFING, TOOLS, AgentTask, Session
+from lumen.agent.session import BRIEFING, TOOLS, AgentTask, Session, save_episode
 
 OPENROUTER = "https://openrouter.ai/api/v1"
 INSTRUCTIONS = BRIEFING + (
@@ -35,6 +36,11 @@ class Prices:
     """US dollars per million tokens, for endpoints that do not report cost."""
     prompt: float
     completion: float
+
+    def __post_init__(self):
+        for v in (self.prompt, self.completion):
+            if not (isinstance(v, (int, float)) and v >= 0 and v < float("inf")):
+                raise ValueError("prices must be finite and not negative")
 
     def cost(self, prompt_tokens: int, completion_tokens: int) -> float:
         return (prompt_tokens * self.prompt + completion_tokens * self.completion) / 1e6
@@ -54,13 +60,18 @@ def http_transport(base_url: str, api_key: str, timeout: float = 180.0, retries:
                 "X-Title": "Lumen agent benchmark"})
             try:
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    return json.loads(resp.read().decode())
+                    raw = resp.read()
             except urllib.error.HTTPError as exc:
                 last = f"HTTP {exc.code} from {host}"
                 if exc.code not in (408, 409, 429) and exc.code < 500:
                     break
-            except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+            except (urllib.error.URLError, TimeoutError) as exc:
                 last = f"{type(exc).__name__} from {host}"
+            else:
+                try:                     # answered, so possibly billed: never retry this
+                    return json.loads(raw.decode())
+                except ValueError:
+                    raise RuntimeError(f"unreadable reply from {host}") from None
             if attempt < retries:
                 time.sleep(2.0 * 2 ** attempt)
         raise RuntimeError(last)
@@ -90,10 +101,13 @@ def _prune_images(messages: list, keep: int):
 
 def run_model(task: AgentTask, model: str, post, *, budget_usd: float,
               prices: Prices | None = None, keep_images: int = 2, max_tokens: int = 2048,
-              temperature: float = 0.0, env=None, seed: int = 0) -> dict:
-    """One attempt by ``model`` at ``task``; ``post(payload) -> response`` is the transport."""
+              temperature: float = 0.0, env=None, seed: int = 0,
+              request_usage: bool = True) -> dict:
+    """One attempt by ``model`` at ``task``; ``post(payload) -> response`` is the transport.
+    ``request_usage`` adds OpenRouter's ``usage: {include: true}`` so it reports cost; leave it
+    off for endpoints that reject unknown fields."""
     session = Session(task, agent=model, env=env, seed=seed)
-    first = session.start()
+    first = session.start(briefing=False)            # the briefing is the system message
     messages = [{"role": "system", "content": INSTRUCTIONS},
                 {"role": "user", "content": [{"type": "text", "text": first["text"]},
                                              _image_part(first["image_png"])]}]
@@ -110,26 +124,35 @@ def run_model(task: AgentTask, model: str, post, *, budget_usd: float,
             session.close("too many replies without progress")
             break
         try:
-            resp = post({"model": model, "messages": messages, "tools": tools,
-                         "tool_choice": "auto", "max_tokens": max_tokens,
-                         "temperature": temperature, "usage": {"include": True}})
+            payload = {"model": model, "messages": messages, "tools": tools,
+                       "tool_choice": "auto", "max_tokens": max_tokens,
+                       "temperature": temperature}
+            if request_usage:
+                payload["usage"] = {"include": True}
+            resp = post(payload)
         except RuntimeError as exc:
             usage["error"] = str(exc)
             session.close("API error")
             break
         usage["model_turns"] += 1
-        u = resp.get("usage") or {}
+        u = resp.get("usage") if isinstance(resp.get("usage"), dict) else {}
         pt, ct = int(u.get("prompt_tokens") or 0), int(u.get("completion_tokens") or 0)
         usage["prompt_tokens"] += pt
         usage["completion_tokens"] += ct
         cost = u.get("cost")
-        if cost is None and prices is not None:
+        if cost is None and prices is not None and (pt or ct):
             cost = prices.cost(pt, ct)
-        if cost is None:
-            usage["error"] = "the endpoint reported no cost and no prices were given"
+        try:
+            cost = float(cost)
+        except (TypeError, ValueError):
+            cost = float("nan")
+        if not (cost >= 0.0 and cost < float("inf")):
+            usage["error"] = ("the endpoint reported no usable cost or token counts"
+                              if prices is not None else
+                              "the endpoint reported no cost and no prices were given")
             session.close("cost unknown")
             break
-        usage["cost_usd"] += float(cost)
+        usage["cost_usd"] += cost
         choices = resp.get("choices") or []
         if not choices:
             usage["error"] = "the endpoint returned no choices"
@@ -151,12 +174,13 @@ def run_model(task: AgentTask, model: str, post, *, budget_usd: float,
         image = None
         for call in calls:
             fn = call.get("function") or {}
-            try:
-                args = json.loads(fn.get("arguments") or "{}")
+            raw = fn.get("arguments")
+            try:                         # a JSON string per the API, an object from some hosts
+                args = raw if isinstance(raw, dict) else json.loads(raw or "{}")
                 if not isinstance(args, dict):
                     raise ValueError
-            except ValueError:
-                args = {"_unparsed": str(fn.get("arguments"))[:200]}
+            except (TypeError, ValueError):
+                args = {"_unparsed": str(raw)[:200]}
             result = session.call(fn.get("name", ""), args)
             messages.append({"role": "tool", "tool_call_id": call.get("id", ""),
                              "content": result["text"]})
@@ -184,8 +208,6 @@ def run_suite(tasks, model: str, post, *, budget_usd: float, out_dir=None, **kw)
         spent += ep["usage"]["cost_usd"]
         episodes.append(ep)
         if out_dir is not None:
-            os.makedirs(out_dir, exist_ok=True)
-            name = f"{model.replace('/', '__')}--{t.name}.json"
-            with open(os.path.join(out_dir, name), "w") as fh:
-                json.dump(ep, fh)
+            save_episode(ep, out_dir)
     return episodes
+

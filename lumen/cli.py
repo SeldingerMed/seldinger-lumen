@@ -107,28 +107,36 @@ def agent_main(argv=None, prog=None) -> None:
         for t in suite.SUITE:
             print(f"{t.name:22s} {t.tier:7s} {t.target} ({t.case})")
     elif args.action == "run":
-        tasks = [suite.task(n) for n in args.tasks] if args.tasks else list(suite.SUITE)
+        from lumen.agent.session import save_episode
+
+        try:
+            tasks = [suite.task(n) for n in args.tasks] if args.tasks else list(suite.SUITE)
+        except ValueError as exc:
+            parser.error(str(exc))
         os.makedirs(args.out, exist_ok=True)
         if args.model == "scripted":
             for t in tasks:
                 ep = suite.run_scripted(t)
-                path = os.path.join(args.out, f"scripted--{t.name}.json")
-                with open(path, "w") as fh:
-                    json.dump(ep, fh)
+                save_episode(ep, args.out)
                 print(f"{t.name}: {ep['outcome']['ended_by']}, progress "
                       f"{ep['outcome']['progress']:.2f}")
             return
         from lumen.agent.openai_runner import OPENROUTER, Prices, http_transport, run_suite
 
-        if args.budget_usd is None or args.budget_usd <= 0:
-            parser.error("a model run needs a positive --budget-usd")
+        if args.budget_usd is None or not 0 < args.budget_usd < float("inf"):
+            parser.error("a model run needs a positive, finite --budget-usd")
+        try:
+            prices = Prices(*args.price) if args.price else None
+        except ValueError as exc:
+            parser.error(str(exc))
         key = os.environ.get(args.api_key_env)
         if not key:
             parser.error(f"set {args.api_key_env} to the endpoint's API key")
-        post = http_transport(args.base_url or OPENROUTER, key)
-        prices = Prices(*args.price) if args.price else None
+        base = args.base_url or OPENROUTER
+        post = http_transport(base, key)
         eps = run_suite(tasks, args.model, post, budget_usd=args.budget_usd, out_dir=args.out,
-                        prices=prices, keep_images=args.keep_images)
+                        prices=prices, keep_images=args.keep_images,
+                        request_usage="openrouter.ai" in base)
         for ep in eps:
             o = ep["outcome"]
             print(f"{ep['task']}: {o['ended_by']}, progress {o['progress']:.2f}, "
@@ -142,9 +150,12 @@ def agent_main(argv=None, prog=None) -> None:
     elif args.action == "verify":
         bad = 0
         for path in args.episodes:
-            with open(path) as fh:
-                ep = json.load(fh)
-            res = suite.verify(ep)
+            try:
+                with open(path) as fh:
+                    ep = json.load(fh)
+                res = suite.verify(ep)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                res = {"ok": False, "errors": [f"cannot be checked ({exc})"]}
             bad += not res["ok"]
             print(f"{path}: {'verified' if res['ok'] else 'FAILED ' + '; '.join(res['errors'])}")
         if bad:

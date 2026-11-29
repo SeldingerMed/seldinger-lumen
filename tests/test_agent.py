@@ -9,7 +9,8 @@ import numpy as np
 import pytest
 
 from lumen.agent import render
-from lumen.agent.session import AgentTask, Session, episode_digest, verify_episode
+from lumen.agent.session import (AGENT_PROTOCOL, BRIEFING, AgentTask, Session, episode_digest,
+                                 verify_episode)
 
 
 # -- rendering ------------------------------------------------------------------------------
@@ -166,9 +167,42 @@ def test_an_episode_replays_to_the_same_result_and_tampering_is_caught():
     forged = json.loads(json.dumps(ep))
     forged["outcome"]["reached"] = True
     assert "digest" in verify_episode(forged, task, env=_arch_env())["errors"][0]
-    forged["digest"] = episode_digest(task.name, forged["actions"], forged["outcome"])
+    forged["digest"] = episode_digest(task.name, forged["actions"], forged["outcome"],
+                                      forged["calls"])
     res = verify_episode(forged, task, env=_arch_env())
     assert not res["ok"] and any(e.startswith("reached") for e in res["errors"])
+    # every field the board ranks on is recomputed, so a re-digested forgery still fails
+    for key, value in (("safe", True), ("progress", 0.99), ("claimed", True),
+                       ("false_claim", True), ("max_overlap_mm", 0.0)):
+        forged = json.loads(json.dumps(ep))
+        forged["outcome"][key] = value
+        if ep["outcome"][key] == value:
+            continue
+        forged["digest"] = episode_digest(task.name, forged["actions"], forged["outcome"],
+                                          forged["calls"])
+        res = verify_episode(forged, task, env=_arch_env())
+        assert not res["ok"] and any(e.startswith(key) for e in res["errors"]), key
+
+
+def test_a_claim_is_replayed_from_the_finish_call():
+    s = _session()
+    s.start()
+    s.call("move", {"advance_mm": 6.0})
+    s.call("finish", {"reached": True})
+    ep = s.episode.to_dict()
+    assert ep["outcome"]["claimed"] is True and ep["outcome"]["false_claim"] is True
+    res = verify_episode(ep, _arch_task(), env=_arch_env())
+    assert res["ok"], res["errors"]
+    assert res["replayed"]["claimed"] is True and res["replayed"]["false_claim"] is True
+
+
+def test_a_recentred_zoom_draws_a_fresh_road_map():
+    s = _session()
+    s.start()
+    s.call("set_view", {"field_mm": 40.0})
+    s.call("move", {"advance_mm": 15.0})
+    s.call("set_view", {"field_mm": 40.0})        # same angles and field, new centre
+    assert len(s._roadmaps) == 3
 
 
 # -- the model runner -----------------------------------------------------------------------
@@ -248,6 +282,65 @@ def test_a_model_that_stops_calling_tools_ends_the_attempt():
     assert ep["outcome"]["ended_by"] == "API error" and ep["usage"]["error"].startswith("HTTP 401")
 
 
+def test_the_cap_is_never_waived_by_missing_or_negative_costs():
+    _solver()
+    from lumen.agent.openai_runner import Prices, run_model
+
+    bare = {"choices": [{"message": {"role": "assistant", "content": "",
+                                     "tool_calls": _reply(("move", {"advance_mm": 2}))
+                                     ["choices"][0]["message"]["tool_calls"]}}]}
+    # no usage at all: prices cannot be applied to nothing, so the attempt stops
+    ep = run_model(_arch_task(), "m", _Model([bare]), budget_usd=1.0, env=_arch_env(),
+                   prices=Prices(1.0, 1.0))
+    assert ep["outcome"]["ended_by"] == "cost unknown"
+    negative = _reply(("move", {"advance_mm": 2}), cost=-5.0)
+    ep = run_model(_arch_task(), "m", _Model([negative]), budget_usd=1.0, env=_arch_env())
+    assert ep["outcome"]["ended_by"] == "cost unknown"
+    with pytest.raises(ValueError):
+        Prices(-1.0, 2.0)
+
+
+def test_the_runner_sends_the_briefing_once_and_usage_only_when_asked():
+    _solver()
+    from lumen.agent.openai_runner import run_model
+
+    model = _Model([_reply(("finish", {"reached": False}))])
+    run_model(_arch_task(), "m", model, budget_usd=1.0, env=_arch_env(), request_usage=False)
+    sent = model.payloads[0]
+    assert "usage" not in sent
+    text = json.dumps(sent["messages"])
+    assert text.count(json.dumps(BRIEFING)[1:40]) == 1
+
+
+def test_tool_arguments_sent_as_an_object_are_accepted():
+    _solver()
+    from lumen.agent.openai_runner import run_model
+
+    reply = _reply(("move", {"advance_mm": 4.0}))
+    reply["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] = {"advance_mm": 4.0}
+    model = _Model([reply, _reply(("finish", {"reached": False}))])
+    ep = run_model(_arch_task(), "m", model, budget_usd=1.0, env=_arch_env())
+    assert ep["calls"][0]["args"] == {"advance_mm": 4.0} and "error" not in ep["calls"][0]
+
+
+def test_an_unreadable_reply_is_not_retried(monkeypatch):
+    import io
+
+    from lumen.agent import openai_runner
+
+    hits = []
+
+    def fake_urlopen(req, timeout):
+        hits.append(1)
+        return io.BytesIO(b"<html>not json")
+
+    monkeypatch.setattr(openai_runner.urllib.request, "urlopen", fake_urlopen)
+    post = openai_runner.http_transport("https://example.invalid/v1", "k", retries=3)
+    with pytest.raises(RuntimeError, match="unreadable"):
+        post({})
+    assert hits == [1]
+
+
 def test_the_suite_shares_one_cap(tmp_path):
     _solver()
     from lumen.agent.openai_runner import run_suite
@@ -257,7 +350,8 @@ def test_the_suite_shares_one_cap(tmp_path):
     eps = run_suite(tasks, "a/b", model, budget_usd=1.0, out_dir=tmp_path,
                     env=_arch_env())
     assert len(eps) == 2 and eps[1]["usage"]["budget_usd"] == pytest.approx(0.3)
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["a__b--arch-carotid.json"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a__b--arch-carotid--1.json",
+                                                      "a__b--arch-carotid--2.json"]
 
 
 # -- MCP ------------------------------------------------------------------------------------
@@ -295,10 +389,37 @@ def test_an_mcp_client_lists_tools_and_drives_the_wire(tmp_path):
     assert call("move", {"advance_mm": "x"})["isError"]
     done = call("finish", {"reached": False})
     assert "Judged by the simulator: not reached" in done["content"][0]["text"]
-    saved = json.loads((tmp_path / "client--arch-carotid.json").read_text())
+    saved = json.loads((tmp_path / "client--arch-carotid--1.json").read_text())
     assert saved["outcome"]["ended_by"] == "gave up" and len(saved["actions"]) == 2
     err = server.handle({"jsonrpc": "2.0", "id": 99, "method": "resources/list"})
     assert err["error"]["code"] == -32601
+
+
+def test_the_mcp_server_answers_with_a_protocol_version_it_speaks(tmp_path):
+    server = _server(tmp_path)
+
+    def init(version):
+        return server.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                              "params": {"protocolVersion": version}})["result"]["protocolVersion"]
+
+    assert init("2025-03-26") == "2025-03-26"
+    assert init("1999-01-01") == "2025-06-18"
+
+
+def test_the_agent_cli_explains_bad_task_names_and_unreadable_episodes(tmp_path, capsys):
+    from lumen.cli import agent_main
+
+    with pytest.raises(SystemExit) as exc:
+        agent_main(["run", "--model", "scripted", "--tasks", "tof-rihgt-ica", "--out",
+                    str(tmp_path)])
+    assert exc.value.code == 2 and "tof-rihgt-ica" in capsys.readouterr().err
+    bad = tmp_path / "x.json"
+    bad.write_text(json.dumps({"protocol": AGENT_PROTOCOL, "task": "no-such-task"}))
+    with pytest.raises(SystemExit) as exc:
+        agent_main(["verify", str(bad)])
+    assert exc.value.code == 1 and "cannot be checked" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        agent_main(["run", "--model", "m", "--budget-usd", "nan", "--out", str(tmp_path)])
 
 
 def test_the_mcp_stream_carries_only_protocol_messages(tmp_path, capsys):
@@ -337,7 +458,7 @@ def test_the_board_ranks_safe_reach_then_progress_then_cost(tmp_path):
     from lumen.agent import suite
 
     def ep(agent, task, reached, progress, cost=0.0, claimed=None):
-        return {"protocol": "lumen-agent/1", "agent": agent, "task": task,
+        return {"protocol": AGENT_PROTOCOL, "agent": agent, "task": task,
                 "outcome": {"reached": reached, "safe": reached, "progress": progress,
                             "calls": 3, "claimed": claimed,
                             "false_claim": bool(claimed) and not reached},

@@ -16,7 +16,7 @@ An attempt ends when the tip reaches the target, when the agent calls `finish`, 
 
 ## Plugging in
 
-**Python.** `lumen.agent.Session(task)` gives `start()`, `call(name, args)` and `close()`. Each returns the readout text and the frame as PNG bytes.
+**Python.** `lumen.agent.Session(task)` gives `start()` and `call(name, args)`, which return the readout text and the frame as PNG bytes, and `close()`, which ends the attempt and returns the `Episode` (actions, calls, judged outcome, digest).
 
 **MCP.** `lumen agent mcp --out runs` serves the tools over stdio to any Model Context Protocol client, plus `list_tasks` and `start_task`:
 

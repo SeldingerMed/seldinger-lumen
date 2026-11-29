@@ -21,13 +21,15 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
+import re
 from dataclasses import dataclass, field
 
 import numpy as np
 
 from lumen.agent import render
 
-AGENT_PROTOCOL = "lumen-agent/1"
+AGENT_PROTOCOL = "lumen-agent/2"
 SAFETY_MAX_PEN = 0.3              # mm of wall overlap, as lumen.bench
 MAX_ADVANCE_MM = 20.0
 MAX_ROTATE_DEG = 180.0
@@ -128,11 +130,20 @@ class Episode:
                 "usage": self.usage, "digest": self.digest}
 
 
-def episode_digest(task: str, actions: list, outcome: dict) -> str:
-    """SHA-256 over the task, the simulator actions and the judged outcome."""
-    judged = {k: outcome.get(k) for k in ("reached", "safe", "steps", "max_overlap_mm")}
+JUDGED = ("reached", "safe", "steps", "calls", "max_overlap_mm", "peak_wall_force_n", "progress",
+          "ended_by", "claimed", "false_claim")
+
+
+def episode_digest(task: str, actions: list, outcome: dict, calls: list | None = None) -> str:
+    """SHA-256 over the task, the simulator actions, the tool calls and the judged outcome.
+
+    It shows a file has not been edited since it was written; it is not a signature (anyone can
+    recompute it). What makes a result trustworthy is ``verify_episode``, which replays the
+    actions and recomputes every judged field."""
+    judged = {k: outcome.get(k) for k in JUDGED}
     blob = json.dumps({"protocol": AGENT_PROTOCOL, "task": task, "actions": actions,
-                       "outcome": judged}, sort_keys=True, separators=(",", ":"))
+                       "calls": calls or [], "outcome": judged}, sort_keys=True,
+                      separators=(",", ":"), default=str)
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
@@ -185,7 +196,7 @@ class Session:
 
     def image(self) -> bytes:
         """The current fluoroscopy frame as PNG."""
-        key = (self.view.lao, self.view.cra, self.view.field_mm)
+        key = (self.view.lao, self.view.cra, self.view.field_mm, self.view.center)
         if key not in self._roadmaps:
             self._roadmaps[key] = render.roadmap(self.env.asset, self.view)
         nodes = np.asarray(self.env.sim.body_positions(), float)
@@ -212,9 +223,11 @@ class Session:
                 f"Wire fed in {fed:.0f} mm, turned {turned:+.0f} deg at the hub; it is {feel}.\n"
                 f"C-arm: {self.view.describe()}.")
 
-    def start(self) -> dict:
-        """The opening observation: briefing, readout and the first frame."""
-        return {"text": f"{BRIEFING}\n\nTask: reach the {self.task.target} ({self.task.case}).\n"
+    def start(self, briefing: bool = True) -> dict:
+        """The opening observation: briefing (unless the caller sends it another way), task,
+        readout and the first frame."""
+        head = f"{BRIEFING}\n\n" if briefing else ""
+        return {"text": f"{head}Task: reach the {self.task.target} ({self.task.case}).\n"
                         + self.readout(),
                 "image_png": self.image(), "done": False}
 
@@ -254,6 +267,7 @@ class Session:
             self._end("out of tool calls")
         record["steps"] = int(self.env.steps)
         if self._done:
+            self._seal()                 # the last call's record is complete only now
             o = self.episode.outcome
             text += f"\nThe attempt is over ({o['ended_by']})."
             return {"text": text, "image_png": None, "done": True}
@@ -313,7 +327,7 @@ class Session:
         span = max(float(env.L) - self._tip0, 1e-6)
         o = {
             "reached": reached,
-            "safe": reached and self._pen <= SAFETY_MAX_PEN,
+            "safe": reached and round(self._pen, 3) <= SAFETY_MAX_PEN,
             "steps": int(env.steps),
             "calls": len(self.episode.calls),
             "max_overlap_mm": round(self._pen, 3),
@@ -326,7 +340,11 @@ class Session:
             "false_claim": bool(claimed) and not reached,
         }
         self.episode.outcome = o
-        self.episode.digest = episode_digest(self.task.name, self.episode.actions, o)
+        self._seal()
+
+    def _seal(self):
+        e = self.episode
+        e.digest = episode_digest(self.task.name, e.actions, e.outcome, e.calls)
 
     def close(self, ended_by: str = "stopped") -> Episode:
         """End the attempt if the agent has not, and return the episode."""
@@ -335,21 +353,33 @@ class Session:
         return self.episode
 
 
+def _claim(calls: list):
+    """The agent's verdict from its recorded calls: the last carried-out ``finish``."""
+    for c in reversed(calls):
+        if isinstance(c, dict) and c.get("tool") == "finish" and "error" not in c:
+            claim = (c.get("args") or {}).get("reached")
+            return claim if isinstance(claim, bool) else None
+    return None
+
+
 def verify_episode(episode: dict, task: AgentTask, env=None) -> dict:
-    """Replay an episode's simulator actions without the agent and compare the result."""
+    """Replay an episode's simulator actions without the agent and recompute every judged field
+    that the board ranks on: reached, safe, steps, overlap, progress and the claim."""
     errors = []
     if episode.get("protocol") != AGENT_PROTOCOL:
         errors.append(f"protocol {episode.get('protocol')!r} is not {AGENT_PROTOCOL}")
     if episode.get("task") != task.name:
         errors.append(f"episode is for {episode.get('task')!r}, not {task.name!r}")
     actions = episode.get("actions") or []
+    calls = episode.get("calls") or []
     o = episode.get("outcome") or {}
-    if episode_digest(task.name, actions, o) != episode.get("digest"):
-        errors.append("the digest does not match the recorded actions and outcome")
+    if episode_digest(task.name, actions, o, calls) != episode.get("digest"):
+        errors.append("the digest does not match the recorded actions, calls and outcome")
     if errors:
         return {"ok": False, "errors": errors}
     env = env if env is not None else task.make_env()
     env.reset()
+    tip0 = float(env._tip_best)
     pen, reached = 0.0, False
     for a in actions:
         _, _, terminated, truncated, info = env.step(np.asarray(a, np.float32))
@@ -357,8 +387,37 @@ def verify_episode(episode: dict, task: AgentTask, env=None) -> dict:
         reached = bool(info.get("success", False))
         if reached or terminated or truncated:
             break
-    replayed = {"reached": reached, "steps": int(env.steps), "max_overlap_mm": round(pen, 3)}
+    span = max(float(env.L) - tip0, 1e-6)
+    claimed = _claim(calls)
+    replayed = {
+        "reached": reached,
+        "safe": reached and round(pen, 3) <= SAFETY_MAX_PEN,
+        "steps": int(env.steps),
+        "calls": len(calls),
+        "max_overlap_mm": round(pen, 3),
+        "progress": 1.0 if reached else round(
+            float(np.clip((env._tip_best - tip0) / span, 0.0, 1.0)), 3),
+        "claimed": claimed,
+        "false_claim": bool(claimed) and not reached,
+    }
     for key, value in replayed.items():
         if o.get(key) != value:
             errors.append(f"{key}: recorded {o.get(key)!r}, replayed {value!r}")
     return {"ok": not errors, "errors": errors, "replayed": replayed}
+
+
+def save_episode(ep: dict, out_dir) -> str:
+    """Write an episode as ``agent--task--N.json`` with the next free N, so a repeat attempt
+    adds a record instead of replacing one. Returns the path."""
+    os.makedirs(out_dir, exist_ok=True)
+    agent = re.sub(r"[^A-Za-z0-9._-]+", "_", ep["agent"].replace("/", "__")).strip("_") or "agent"
+    stem = f"{agent}--{ep['task']}"
+    n = 1
+    while True:
+        path = os.path.join(out_dir, f"{stem}--{n}.json")
+        try:
+            with open(path, "x") as fh:  # "x" fails if the file exists, even under a race
+                json.dump(ep, fh)
+            return path
+        except FileExistsError:
+            n += 1
