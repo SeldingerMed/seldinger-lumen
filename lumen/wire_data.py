@@ -83,7 +83,8 @@ PUBLISHED = {
 ASSUMPTIONS = (
     "Only the distal 30 mm of the wire is simulated; the hand drives its proximal end, so the "
     "shaft behind it is perfectly stiff and transmits push and twist without loss.",
-    "Bending stiffness is uniform along the simulated 30 mm.",
+    "The microwire's bending stiffness keeps its tip value for 10 mm and ramps to 2.5 times it "
+    "at 30 mm (tree_nav.WIRE_GRADE); the 0.035 inch wire is uniform along the simulated 30 mm.",
     "In the navigation environments (tree_nav) the vessel wall is frictionless.",
     "Motion is quasi-static: the wire settles each step, so it has no realistic inertia or whip.",
 )
@@ -124,19 +125,23 @@ def _within(value: float, published: list[dict]) -> bool | None:
         return None
     lo = min(min(p["value"]) if isinstance(p["value"], list) else p["value"] for p in published)
     hi = max(max(p["value"]) if isinstance(p["value"], list) else p["value"] for p in published)
-    return lo <= value <= hi
+    tol = 1e-9 * max(abs(lo), abs(hi))
+    return lo - tol <= value <= hi + tol
 
 
 def wire_sheet(wire: str) -> dict:
     """The data sheet for one of ``tree_nav.WIRES``: Lumen's value next to published ones."""
-    from lumen.envs.tree_nav import WIRES
+    from lumen.envs.tree_nav import WIRE_GRADE, WIRES
 
     if wire not in WIRES:
         raise ValueError(f"unknown wire {wire!r}; Lumen's wires are {sorted(WIRES)}")
     radius_mm, k = WIRES[wire]
     ei = flexural_rigidity_nmm2(k)
     buckle = tip_buckling_load_n(ei)
-    bend = three_point_force_n(ei)
+    grade = WIRE_GRADE.get(wire)
+    # the published bend is measured 20-40 mm from the tip: take the stiffness at the end of
+    # the simulated length, where a graded wire has reached its full factor
+    bend = three_point_force_n(ei * (grade[0] if grade else 1.0))
     rows = []
 
     def row(quantity, label, value, unit, basis, published, note=""):
@@ -150,10 +155,12 @@ def wire_sheet(wire: str) -> dict:
         "the force unit is fitted to the Glidewire's distal EI" if calibrated else "")
     row("tip_buckle_10mm_n", "Tip buckling load, distal 10 mm", buckle, "N", "prediction",
         _published("tip_buckle_10mm_n", wire), f"{buckle / GRAM_FORCE_N:.2f} gf")
-    row("three_point_10mm_1mm_n", "Three-point bend, 10 mm span, 1 mm", bend, "N", "prediction",
+    row("three_point_10mm_1mm_n", "Three-point bend, 10 mm span, 1 mm", bend, "N",
+        "fitted" if grade else "prediction",
         _published("three_point_10mm_1mm_n", wire),
-        "published values are 20-40 mm from the tip; Lumen's stiffness is uniform"
-        if wire == "micro" else "")
+        (f"at {grade[2]:g} mm from the tip, where the wire has stiffened {grade[0]:g} times; the "
+         "factor is set to the bottom of the published range (20-40 mm from the tip)")
+        if grade else "")
     if wire == "micro":
         row("torque_out_deg_at_360_in", "Tip rotation after one hub turn", 360.0, "deg",
             "model limit", _published("torque_out_deg_at_360_in", wire),
@@ -171,6 +178,8 @@ def wire_sheet(wire: str) -> dict:
         "diameter_mm": 2.0 * radius_mm,
         "diameter_in": round(2.0 * radius_mm / 25.4, 4),
         "bend_stiffness_solver": k,
+        "bend_grade": None if grade is None else {"factor": grade[0], "soft_mm": grade[1],
+                                                  "full_mm": grade[2]},
         "segment_mm": SEGMENT_MM,
         "device_force_n_per_solver_unit": DEVICE_FORCE_N,
         "rows": rows,
@@ -183,7 +192,10 @@ def format_sheet(sheet: dict) -> str:
     """A plain-text rendering of ``wire_sheet`` for the terminal."""
     lines = [f"Lumen wire {sheet['wire']!r}: {sheet['diameter_mm']:.2f} mm "
              f"({sheet['diameter_in']:.3f} in), bending stiffness {sheet['bend_stiffness_solver']:g} "
-             f"solver units per {sheet['segment_mm']:g} mm joint"]
+             f"solver units per {sheet['segment_mm']:g} mm joint"
+             + ("" if not sheet.get("bend_grade") else
+                f" at the tip, rising {sheet['bend_grade']['factor']:g}x from "
+                f"{sheet['bend_grade']['soft_mm']:g} to {sheet['bend_grade']['full_mm']:g} mm back")]
     for r in sheet["rows"]:
         pub = "; ".join(
             f"{p['wire']} {p['value'][0]:g}-{p['value'][1]:g}" if isinstance(p["value"], list)

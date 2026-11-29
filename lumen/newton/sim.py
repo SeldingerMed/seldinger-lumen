@@ -14,6 +14,7 @@ matches the continuum action space (§1.2).
 
 from __future__ import annotations
 
+import math
 import warnings
 
 import numpy as np
@@ -45,7 +46,7 @@ class NewtonGuidewireSim:
                  couple_coaxial: bool = True, catheter_inner_radius: float = 0.5,
                  coax_kappa: float = 2.0e3, coax_d_hat: float = 0.1,
                  coax_two_way: bool = True, tree=None, route_centerline=None, *,
-                 rest_points=None):
+                 rest_points=None, bend_grade=None):
         from lumen.hardware import configure_backend_logging, detect_device
         configure_backend_logging()
         self.device = device or detect_device()      # cuda if available, else cpu
@@ -85,16 +86,36 @@ class NewtonGuidewireSim:
         builder = newton.ModelBuilder(gravity=0.0)
         builder.default_shape_cfg.density = density
 
-        def _add_rod(seed_pts, rod_radius, stretch, bend):
+        if bend_grade is not None:
+            factor, soft_mm, full_mm = (float(x) for x in bend_grade)
+            if not (factor > 0.0 and 0.0 <= soft_mm < full_mm and math.isfinite(factor * full_mm)):
+                raise ValueError("bend_grade must be (factor > 0, soft_mm, full_mm > soft_mm)")
+        self.bend_grade = None if bend_grade is None else (factor, soft_mm, full_mm)
+
+        def _add_rod(seed_pts, rod_radius, stretch, bend, grade=None):
             pts = [wp.vec3(*map(float, p)) for p in seed_pts]
             quats = newton.utils.create_parallel_transport_cable_quaternions(pts)
             # Newton 1.4 interprets damping as an absolute physical coefficient; Lumen's
             # public knob remains a stiffness-relative multiplier for continuity with
             # the validated pre-1.4 behavior.
             bend_damping_abs = bend_damping * bend
-            bodies, _ = builder.add_rod(pts, quats, radius=rod_radius, stretch_stiffness=stretch,
-                                        bend_stiffness=bend, bend_damping=bend_damping_abs,
-                                        body_frame_origin="com")
+            bodies, joints = builder.add_rod(pts, quats, radius=rod_radius,
+                                             stretch_stiffness=stretch, bend_stiffness=bend,
+                                             bend_damping=bend_damping_abs,
+                                             body_frame_origin="com")
+            if grade is not None:
+                # real wires stiffen away from the tip: each bending joint takes the tip's
+                # stiffness within soft_mm of the tip, `factor` times it beyond full_mm, and a
+                # straight ramp between (arc length measured along the rest shape)
+                factor, soft_mm, full_mm = grade
+                seg = np.linalg.norm(np.diff(np.asarray(seed_pts, float), axis=0), axis=1)
+                from_tip = np.concatenate([np.cumsum(seg[::-1])[::-1], [0.0]])
+                for j in joints:
+                    d = from_tip[int(builder.joint_child[j]) - int(bodies[0])]
+                    f = 1.0 + (factor - 1.0) * min(max((d - soft_mm) / (full_mm - soft_mm), 0.0), 1.0)
+                    q = int(builder.joint_qd_start[j]) + 1           # the bending DOF
+                    builder.joint_target_ke[q] = bend * f
+                    builder.joint_target_kd[q] = bend_damping_abs * f
             builder.body_mass[bodies[0]] = 0.0       # kinematic base (proximal actuation)
             builder.body_inv_mass[bodies[0]] = 0.0
             builder.body_inertia[bodies[0]] = wp.mat33(0.0)
@@ -110,7 +131,7 @@ class NewtonGuidewireSim:
             if rest_points is not None and len(rest_points) != len(device_points):
                 raise ValueError("rest_points must have as many points as device_points")
             gw = _add_rod(device_points if rest_points is None else rest_points, radius,
-                          stretch_stiffness, bend_stiffness)
+                          stretch_stiffness, bend_stiffness, self.bend_grade)
             self.bodies.extend(gw)
             self.bases.append(gw[0])
             if self.coaxial:
