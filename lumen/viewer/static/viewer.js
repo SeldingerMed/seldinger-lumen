@@ -450,7 +450,33 @@
     const ov = $("overlap");
     ov.textContent = `wall overlap ${f.overlap_mm.toFixed(2)} mm`;
     ov.className = f.overlap_mm > 1.0 ? "warn" : "";
+    wireHud(f);
     $("play").textContent = st.playing ? "Pause" : "Play";
+  }
+
+  // Wire data recorded with each frame (absent in replays made before it was recorded).
+  const wireFrames = R && frames.every((f) => f.wire && Number.isFinite(f.wire.wall_n));
+  const wallPeak = wireFrames ? Math.max(1e-6, ...frames.map((f) => f.wire.wall_n)) : 0;
+  function wireHud(f) {
+    if (!wireFrames) return;
+    const w = f.wire;
+    const bend = w.bend_r_mm == null ? "straight" : `tightest bend ${w.bend_r_mm.toFixed(1)} mm`;
+    $("wireread").textContent = `wall force ${(1e3 * w.wall_n).toFixed(1)} mN · ${bend} · ` +
+      `hand turned ${Math.round(w.hub_deg)}°, tip ${Math.round(w.tip_deg)}°`;
+    const c = $("walltrace"), g = c.getContext("2d"), W = c.width, H = c.height;
+    g.clearRect(0, 0, W, H);
+    const css = getComputedStyle(document.body);
+    g.strokeStyle = css.getPropertyValue("--accent").trim() || "#5ec8ff"; g.lineWidth = 1.5;
+    g.beginPath();
+    frames.forEach((q, i) => {
+      const x = (i / Math.max(1, frames.length - 1)) * (W - 2) + 1;
+      const y = H - 2 - (q.wire.wall_n / wallPeak) * (H - 6);
+      if (i) g.lineTo(x, y); else g.moveTo(x, y);
+    });
+    g.stroke();
+    const cx = (st.frame / Math.max(1, frames.length - 1)) * (W - 2) + 1;
+    g.strokeStyle = css.getPropertyValue("--text").trim() || "#dfe5ee"; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(cx, 0); g.lineTo(cx, H); g.stroke();
   }
 
   let last = performance.now();
@@ -525,6 +551,7 @@
     $("speed").addEventListener("change", (e) => { st.speed = Number(e.target.value); });
     const o = R.outcome || {};
     $("outcome").textContent = o.reached ? `reached ${R.target || "the target"}` : `stopped ${o.left_mm ?? "?"} mm short`;
+    if (wireFrames) $("wiredata").style.display = "flex";
     window.addEventListener("keydown", (e) => {
       if (e.code === "Space") { e.preventDefault(); $("play").click(); }
       if (e.code === "ArrowRight") st.frame = Math.min(frames.length - 1, st.frame + 1);

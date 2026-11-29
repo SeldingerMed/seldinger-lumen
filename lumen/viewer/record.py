@@ -93,7 +93,8 @@ def record(env, policy=None, steps: int = 400, *, anatomy: str = "", target: str
         start = {"dist": abs(float(env._features()["s"]) - float(env.target_s))}
     except AttributeError:
         start = {}                           # a stand-in env: _frame falls back to the route length
-    first = _frame(env, 0, np.zeros(2), start)
+    track = _WireTrack(env)
+    first = _frame(env, 0, np.zeros(2), start, track)
     if first is None:
         raise RuntimeError("the wire's starting position is not finite; nothing to record")
     frames = [first]
@@ -102,7 +103,7 @@ def record(env, policy=None, steps: int = 400, *, anatomy: str = "", target: str
     for k in range(1, steps + 1):
         action = np.asarray(policy(info), np.float32)
         _, _, term, trunc, info = env.step(action)
-        frame = _frame(env, k, action, info)
+        frame = _frame(env, k, action, info, track)
         if info.get("diverged") or frame is None:
             # The solver blew up: its positions may be NaN. End the replay on the last good frame.
             outcome = {**outcome, "diverged": True}
@@ -114,6 +115,9 @@ def record(env, policy=None, steps: int = 400, *, anatomy: str = "", target: str
             break
     pens = [f["overlap_mm"] for f in frames]
     outcome["max_overlap_mm"] = round(max(pens), 3)
+    outcome["peak_wall_force_n"] = max(f["wire"]["wall_n"] for f in frames)
+    bends = [f["wire"]["bend_r_mm"] for f in frames if f["wire"]["bend_r_mm"] is not None]
+    outcome["tightest_bend_mm"] = min(bends) if bends else None
     from lumen.viewer.scene import fingerprint
 
     return {"version": REPLAY_VERSION, "anatomy": Path(anatomy).name if anatomy else "",
@@ -126,15 +130,59 @@ def record(env, policy=None, steps: int = 400, *, anatomy: str = "", target: str
             "frames": frames, "outcome": outcome}
 
 
-def _frame(env, k: int, action, info: dict) -> dict | None:
+def tightest_bend_mm(nodes) -> float | None:
+    """Radius of the wire's sharpest bend: at each joint, the circle through the two half
+    segments either side of it (segment length over the turn angle). None when it is straight."""
+    pts = np.asarray(nodes, float)
+    seg = np.diff(pts, axis=0)
+    length = np.linalg.norm(seg, axis=1)
+    if len(seg) < 2 or not (length > 1e-9).all():
+        return None
+    t = seg / length[:, None]
+    angle = np.arccos(np.clip(np.sum(t[1:] * t[:-1], axis=1), -1.0, 1.0))
+    bent = angle > 1e-3
+    if not bent.any():
+        return None
+    radius = 0.5 * (length[1:] + length[:-1])[bent] / angle[bent]
+    return round(float(radius.min()), 2)
+
+
+class _WireTrack:
+    """The hand's turn and the tip's roll through a run, the roll unwrapped from step to step
+    so that a tip that turns more than half a revolution is counted, not folded back."""
+
+    def __init__(self, env):
+        roll = getattr(env, "_tip_roll", None)
+        self.roll0 = self.last = float(roll()) if callable(roll) else 0.0
+        self.tip = 0.0
+
+    def tip_deg(self, roll) -> float:
+        if roll is not None and np.isfinite(roll):
+            step = (float(roll) - self.last + np.pi) % (2.0 * np.pi) - np.pi
+            self.tip += step
+            self.last = float(roll)
+        return float(np.degrees(self.tip))
+
+
+def _frame(env, k: int, action, info: dict, track: _WireTrack | None = None) -> dict | None:
     pos = np.asarray(env.sim.body_positions(), float)
     if not np.isfinite(pos).all():
         return None
+    track = track or _WireTrack(env)
+    wire = {
+        # the step's peak wall force, device-referenced (lumen.wire_data): solver wall load
+        # times the factor fitted to a real wire's stiffness, not an injury threshold
+        "wall_n": round(float(info.get("wall_force_n", 0.0)), 5),
+        "bend_r_mm": tightest_bend_mm(pos),
+        "hub_deg": round(float(np.degrees(info.get("hub_turn", 0.0))), 1),
+        "tip_deg": round(track.tip_deg(info.get("tip_roll")), 1),
+    }
     return {"step": k, "nodes": np.round(pos, 2).tolist(),
             "action": [round(float(a), 3) for a in np.asarray(action).ravel()[:2]],
             "left_mm": round(float(info.get("dist", env.L)), 2),
             "overlap_mm": round(float(info.get("max_pen", 0.0)), 3),
-            "off_route": bool(info.get("off_route", False))}
+            "off_route": bool(info.get("off_route", False)),
+            "wire": wire}
 
 
 def save(replay: dict, path: str | Path) -> Path:
