@@ -75,6 +75,24 @@ def guide_start(tree: VascularTree, route: list[int], start_node: str, guide_rad
     return start
 
 
+# ``guide_radius_mm="auto"``: the guide catheter goes as far up the route as a neuro guide
+# (vessels at least 2.5 mm in radius: the internal carotid below the skull base, a vertebral)
+# goes, else as far as a 5 mm one (the aorta, the iliacs), else there is none (a route of wide
+# vessels only, crossed on the wire itself).
+GUIDE_AUTO_MM = (2.5, 5.0)
+
+
+def auto_guide_start(tree: VascularTree, route: list[int], start_node: str) -> str:
+    """Where the wire starts with the guide parked as an operator would (``GUIDE_AUTO_MM``): the
+    first guide size that leaves the wire some of the route to navigate (``guide_start`` gives
+    None when the guide would reach the target), else ``start_node``."""
+    for radius in GUIDE_AUTO_MM:
+        start = guide_start(tree, route, start_node, radius)
+        if start is not None:
+            return start
+    return start_node
+
+
 # A tip pressed into the wall by up to the contact margin is still in the vessel.
 WALL_TOL_MM = 0.5
 
@@ -105,7 +123,7 @@ class TreeNavEnv:
                  safety_max_pen=0.3, blend_len=4.0, terminate_on_unsafe: bool = False,
                  device=None, device_radius_mm: float | None = None, density: float | None = None,
                  feed_stop_pen_mm: float | None = 0.2, wall_stiffness: float = 6.0e3,
-                 wire_nodes: int | None = None, guide_radius_mm: float | None = None,
+                 wire_nodes: int | None = None, guide_radius_mm: float | str | None = None,
                  substep_ms: float = 2.5, bend_damping: float = 0.05, tip_deg: float = 45.0,
                  support_gap_mm: float = 20.0, contain_tol_mm: float | None = 0.3,
                  settle_steps: int = 10, quasi_static: bool = True,
@@ -126,6 +144,7 @@ class TreeNavEnv:
         ``wire_nodes`` sets the simulated distal wire (2 mm segments). ``guide_radius_mm`` parks
         a guide catheter in the route: the wire starts beyond the last route vessel at least
         this wide (see ``guide_start``); a route that ends in such a vessel raises ValueError.
+        ``"auto"`` parks it as an operator would (see ``auto_guide_start``); it never raises.
         None starts the wire at ``start_node``, by default the asset's spawn point; a scan with
         several cut inflow arteries enters through the one nearest the target (see
         ``lumen.scan.pipeline.access_nodes``).
@@ -201,7 +220,12 @@ class TreeNavEnv:
             raise ValueError("target_node must differ from start_node (empty route)")
         self.target_node = target_node
         self.route = self.tree.route(target_node, self.start_node)
-        if guide_radius_mm is not None:
+        if isinstance(guide_radius_mm, str):
+            if guide_radius_mm != "auto":
+                raise ValueError("guide_radius_mm must be None, \"auto\" or a radius in mm")
+            self.start_node = auto_guide_start(self.tree, self.route, self.start_node)
+            self.route = self.tree.route(target_node, self.start_node)
+        elif guide_radius_mm is not None:
             start = guide_start(self.tree, self.route, self.start_node, float(guide_radius_mm))
             if start is None:
                 raise ValueError(f"route to {target_node!r} never narrows below the guide "
