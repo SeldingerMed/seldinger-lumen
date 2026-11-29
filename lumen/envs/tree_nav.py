@@ -111,7 +111,7 @@ class TreeNavEnv:
                  settle_steps: int = 10, quasi_static: bool = True,
                  vbd_iterations: int | None = None, aim_tip: bool = False,
                  start_node: str | None = None, wire: str = "micro",
-                 bend_stiffness: float | None = None):
+                 bend_stiffness: float | None = None, grip_strain: float | None = 0.02):
         """``density`` is the wire's mass per cubic millimetre in the solver's units (None
         gives 1e-2, see below). ``feed_stop_pen_mm`` stops feeding, for the rest of a step,
         once any part of the wire presses that far into the wall. The pushed end is driven
@@ -138,6 +138,16 @@ class TreeNavEnv:
         the bending relaxation time in seconds (Newton's coefficient is ``bend_damping *
         bend_stiffness``); the shaped tip takes a few steps to swing round after a turn.
         ``tip_deg`` is the shaped tip's rest angle; the rest of the wire rests straight.
+
+        ``grip_strain`` is where the hand's grip on the wire slips. The pushed end is driven a
+        set distance, and the rod is not inextensible: with the tip caught in a bend or the
+        mouth of a side branch, pulling back stretched it by up to half its length, and the
+        load it stored dragged the wire through the corner of thin intracranial vessels. A
+        real wire barely stretches and slips in the operator's fingers long before that. So
+        a push or pull is not applied while the wire next to the hand is already compressed
+        or stretched past this strain (the mean axial gap of its first joints beyond the
+        held end, over the segment length); 0.02 keeps that load a small fraction of what
+        the wall can hold back. None turns it off.
         ``density`` defaults to 1e-2 (nitinol is about 6.5e-3 g/mm^3); the solver's default
         of 1 makes the wire so heavy that its inertia stretches and kinks it.
 
@@ -237,6 +247,9 @@ class TreeNavEnv:
         if not (np.isfinite(self.density) and self.density > 0):
             raise ValueError("density must be finite and positive")
         self.feed_stop_pen_mm = None if feed_stop_pen_mm is None else float(feed_stop_pen_mm)
+        if grip_strain is not None and not (np.isfinite(grip_strain) and 0.0 < grip_strain < 1.0):
+            raise ValueError("grip_strain must be None or between 0 and 1")
+        self.grip_strain = None if grip_strain is None else float(grip_strain)
         # The wire is laid along the route at reset, so it must fit: 16 nodes (30 mm), or as
         # many 2 mm segments as fit a shorter route.
         fit = int((self.L - 1.0) // WIRE_SEG_MM) + 1
@@ -439,6 +452,24 @@ class TreeNavEnv:
             pts[n - k - 1 + j, 1] = off * np.sin(phi)
             pts[n - k - 1 + j, 2] = pts[n - k - 1, 2] + j * sp * np.cos(np.radians(deg))
         return pts
+
+    def _hand_strain(self) -> float:
+        """Axial strain of the wire next to the hand: the mean gap, along the segment, between
+        the end of one segment and the start of the next over the first joints beyond the
+        held end (positive stretched, negative compressed), over the segment length. The
+        joint at the held end itself is left out: that end is placed along its rail, not
+        solved, so its joint carries the rail's angle as well as the load."""
+        pos = np.asarray(self.sim.body_positions(), float)
+        if len(pos) < 3:
+            return 0.0
+        q = np.asarray(self.sim.body_quaternions(), float)[:, :4]
+        u, w = q[:, :3], q[:, 3:4]
+        z = np.array([0.0, 0.0, 1.0])
+        axis = z + 2.0 * np.cross(u, np.cross(u, z) + w * z)    # each segment's axis (local z)
+        h = 0.5 * WIRE_SEG_MM
+        i = np.arange(1, min(4, len(pos) - 1))           # joints i | i+1, past the held end
+        gap = (pos[i + 1] - h * axis[i + 1]) - (pos[i] + h * axis[i])
+        return float(np.mean(np.einsum("ij,ij->i", gap, axis[i]))) / WIRE_SEG_MM
 
     def _contain(self) -> float:
         """Deepest wall penetration of the wire, after putting back any node that went more than
@@ -684,9 +715,11 @@ class TreeNavEnv:
             # from the last step does not carry on into this one
             self.sim.state_0.body_qd.zero_()
         self._feed = feed
-        if (insertion > 0.0 or turn != 0.0) and self.feed_stop_pen_mm is not None:
+        if (insertion > 0.0 or turn != 0.0 or (insertion < 0.0 and self.grip_strain is not None)) \
+                and self.feed_stop_pen_mm is not None:
             # push and turn a piece per substep, only while the wire is not pressing into the
-            # wall (turning a shaped tip that is already in the wall swings it through). Each
+            # wall (turning a shaped tip that is already in the wall swings it through); push
+            # and pull only while the grip holds (see grip_strain). Each
             # sim.step reports its own peaks and impulse, so they are combined over the pieces.
             n = max(1, int(self.substeps))
             split = {"load": 0.0, "pressure": 0.0, "impulse": 0.0, "sum": 0.0}
@@ -695,6 +728,11 @@ class TreeNavEnv:
                 self._step_pen = max(self._step_pen, pen)
                 free = pen <= self.feed_stop_pen_mm
                 piece = insertion / n if free or insertion < 0 else 0.0
+                if piece != 0.0 and self.grip_strain is not None:
+                    load = self._hand_strain()
+                    if (piece < 0.0 and load > self.grip_strain) or \
+                            (piece > 0.0 and load < -self.grip_strain):
+                        piece = 0.0                  # the wire slips in the hand
                 dt = 5e-3 * self.substeps / n
                 self.sim.step(dt=dt, substeps=self._solver_substeps(dt),
                               insertion=piece, twist=(turn / n if free else 0.0))

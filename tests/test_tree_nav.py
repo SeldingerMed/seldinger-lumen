@@ -192,6 +192,51 @@ def test_a_wall_breach_put_back_by_containment_is_still_reported():
     assert info["unsafe"] and terminated
 
 
+@pytest.mark.parametrize("load,move,applied", [
+    (0.0, -1.0, True), (0.0, 1.0, True),          # the grip holds an unloaded wire
+    (0.05, -1.0, False), (0.05, 1.0, True),       # stretched: pulling slips, pushing frees it
+    (-0.05, 1.0, False), (-0.05, -1.0, True),     # compressed: pushing slips, pulling frees it
+])
+def test_the_hand_lets_the_wire_slip_rather_than_load_it_past_the_grip(load, move, applied):
+    env = _stub_env(5.0, prev=6.0)
+    fed = []
+
+    class Sim:
+        def step(self, insertion=0.0, **_):
+            fed.append(insertion)
+
+        def body_positions(self):
+            return np.zeros((3, 3))
+
+    env.sim = Sim()
+    env.feed_stop_pen_mm, env.terminate_on_unsafe, env.grip_strain = 0.2, False, 0.02
+    env.L, env._support_gap = 100.0, 0.0             # the catheter does not hold a push back
+    env._contain = lambda: 0.0
+    env._hand_strain = lambda: load
+    env._set_rail_along_wire = env._record_base_path = lambda: None
+    env._solver_substeps = lambda dt: 1
+    env.route_frame = type("F", (), {"project": staticmethod(
+        lambda p: type("P", (), {"s": 0.0})())})()
+    env.step([move, 0.0])
+    assert (sum(fed) != 0.0) is applied
+
+
+def test_the_hand_reads_the_stretch_of_the_wire_beyond_the_held_end():
+    env = object.__new__(TreeNavEnv)
+    gaps = [0.30, 0.04, 0.04, 0.04, 0.0]            # first joint (rail angle) left out
+
+    class Sim:
+        def body_positions(self):
+            z = np.concatenate([[0.0], np.cumsum([2.0 + g for g in gaps])])
+            return np.stack([np.zeros_like(z), np.zeros_like(z), z], axis=1)
+
+        def body_quaternions(self):
+            return np.tile([0.0, 0.0, 0.0, 1.0], (len(gaps) + 1, 1))
+
+    env.sim = Sim()
+    assert env._hand_strain() == pytest.approx(0.02)
+
+
 def test_a_point_past_the_end_of_the_route_is_not_in_it():
     env = TreeNavEnv(procedural.bifurcation(), target_node="apex", device="cpu")
     trunk = env.tree.edges[env.route[-1]].frame
@@ -209,7 +254,8 @@ def test_a_short_route_gets_a_wire_that_fits_it():
 
 @pytest.mark.parametrize("kw", [{"tip_deg": float("nan")}, {"contain_tol_mm": -1.0},
                                 {"settle_steps": -1}, {"quasi_static": "false"},
-                                {"wire": "0.018"}, {"bend_stiffness": 0.0}])
+                                {"wire": "0.018"}, {"bend_stiffness": 0.0},
+                                {"grip_strain": 0.0}, {"grip_strain": float("nan")}])
 def test_bad_wire_settings_are_refused(kw):
     with pytest.raises((ValueError, TypeError)):
         TreeNavEnv(procedural.bifurcation(), target_node="left_out", device="cpu", **kw)

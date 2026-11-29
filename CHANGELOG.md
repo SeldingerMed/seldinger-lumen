@@ -30,6 +30,13 @@ All notable changes to this project are documented here. The format follows
   the wire.
 
 ### Fixed
+- The hand lets the wire slip instead of loading it without limit
+  (`TreeNavEnv(grip_strain=0.02)`, None for the old behaviour). The hand end is driven a set
+  distance and the rod stretches: with the tip caught in a bend or a side-branch mouth, a
+  pull-back stretched the wire by up to half its length, and the load it stored dragged it
+  through the wall of thin intracranial arteries. A push or pull is now not applied while the
+  wire next to the hand is stretched or compressed past the grip strain, as a wire slips in an
+  operator's fingers.
 - Wall friction resists the wire's sliding. Both contact kernels read the angular half of
   Newton's body velocity (linear, angular) as the node's slide, so with friction on, a spin
   about the vessel axis was resisted as a slide along it and a real slide was not resisted.
