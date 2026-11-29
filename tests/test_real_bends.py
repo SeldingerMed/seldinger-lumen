@@ -158,6 +158,9 @@ def _chain(*radii, last_mm: float = 40.0) -> VascularTree:
     ((6.0, 3.0), "n1"),             # a 2.5 mm guide would reach the target: the 5 mm one
     ((6.0, 5.5), "n0"),             # wide vessels only: no guide, the wire crosses them
     ((1.5, 1.0), "n0"),             # narrow from the entry: nothing for a guide to cross
+    ((2.85, 2.2, 2.5, 4.2), "n1"),  # ends wide past a narrow stretch (an aneurysm sac): the
+                                    # neuro guide stops before the narrow stretch
+    ((6.0, 1.5, 6.0), "n1"),        # the same with a 5 mm guide
 ])
 def test_the_auto_guide_is_parked_as_far_up_as_a_guide_goes_and_leaves_the_wire_a_way(radii, start):
     tree = _chain(*radii)

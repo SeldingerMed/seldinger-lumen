@@ -36,7 +36,7 @@ All notable changes to this project are documented here. The format follows
   radius, so high in the internal carotid or a vertebral), else as far as a 5 mm guide goes,
   else none for a route of wide vessels only. Before, the wire started at the scan's entry,
   so on a head and neck scan a 30 mm microwire crossed the arch and the whole neck on its own.
-  On the 36 real-scan routes (probing policy, 400 steps) 23 targets are reached instead of 14,
+  On the 36 real-scan routes (probing policy, 400 steps) 24 targets are reached instead of 14,
   every route stays under 0.3 mm of wall overlap (worst 0.28 mm), and 9 wide-vessel routes that
   could not run with a 5 mm guide now run. `guide_radius_mm=None` keeps the old start;
   generated anatomy is unchanged.

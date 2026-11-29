@@ -91,17 +91,22 @@ def _wire_fit(length_mm: float) -> int:
 
 def auto_guide_start(tree: VascularTree, route: list[int], start_node: str) -> str:
     """Where the wire starts with the guide parked as an operator would (``GUIDE_AUTO_MM``): the
-    first guide size that leaves the wire some of the route to navigate (``guide_start`` gives
-    None when the guide would reach the target) and enough of it to lay the smallest wire
-    (``MIN_WIRE_NODES``), else ``start_node``."""
+    first guide size that leaves the wire some of the route to navigate and enough of it to lay
+    the smallest wire (``MIN_WIRE_NODES``), else ``start_node``. Wide vessels at the far end of
+    the route (an aneurysm sac past a narrower stretch) are the wire's to reach: the guide is
+    parked as ``guide_start`` would park it on the route up to the last narrower vessel, and a
+    route that is this wide all the way (nothing for the wire) tries the next size."""
     target = start_node
     for ei in route:
         e = tree.edges[ei]
         target = e.node_b if e.node_a == target else e.node_a
     for radius in GUIDE_AUTO_MM:
-        start = guide_start(tree, route, start_node, radius)
-        if start is None:
+        upto = len(route)
+        while upto and float(np.mean(tree.edges[route[upto - 1]].lf.R)) >= radius:
+            upto -= 1
+        if not upto:
             continue
+        start = guide_start(tree, route[:upto], start_node, radius)
         rest = tree.route(target, start)
         if _wire_fit(CenterlineFrame(_route_polyline(tree, rest, start)).length) >= MIN_WIRE_NODES:
             return start
@@ -159,7 +164,9 @@ class TreeNavEnv:
         ``wire_nodes`` sets the simulated distal wire (2 mm segments). ``guide_radius_mm`` parks
         a guide catheter in the route: the wire starts beyond the last route vessel at least
         this wide (see ``guide_start``); a route that ends in such a vessel raises ValueError.
-        ``"auto"`` parks it as an operator would (see ``auto_guide_start``); it never raises.
+        ``"auto"`` parks it as an operator would (see ``auto_guide_start``); it never refuses a
+        route the way a fixed radius does, though a ``wire_nodes`` that does not fit the route
+        left past the guide still raises.
         None starts the wire at ``start_node``, by default the asset's spawn point; a scan with
         several cut inflow arteries enters through the one nearest the target (see
         ``lumen.scan.pipeline.access_nodes``).
