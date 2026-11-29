@@ -18,12 +18,12 @@ The sheet's values come from the solver's own stiffness and two standard beam re
 | 0.035 | Tip buckling, distal 10 mm | 0.148 N (15 gf) | none found | prediction |
 | micro | Distal EI | 0.33 N·mm² | none found | prediction |
 | micro | Tip buckling, distal 10 mm | 0.0082 N (0.84 gf) | Traxcess 14 0.0065, Synchro2 0.010, pORTAL 14 0.013, Transend EX 0.014 N (phenox) | prediction, in range |
-| micro | Three-point bend, 10 mm span, 1 mm | 0.04 N at 30 mm back (0.016 N at the tip) | 0.04 to 0.07 N, 20 to 40 mm from the tip (phenox) | fitted to the bottom of the range |
+| micro | Three-point bend, 10 mm span, 1 mm | 0.038 N at its stiffest joint, 28 mm back (0.016 N at the tip) | 0.04 to 0.07 N, 20 to 40 mm from the tip (phenox) | model parameter, just under the range |
 | micro | Tip rotation after one hub turn | 360° | 190 to 300° (phenox, ICA to MCA in an SL-10) | model limit |
 | micro | Force to advance through a microcatheter | 0 N | 0.14 to 0.36 N (phenox, ICA to ACA in an SL-10) | model limit |
 | both | Largest push before the hand's grip slips | 1.33 N | needed to advance: 0.14 to 0.36 N (phenox) | model parameter |
 
-The microwire's tip buckles like real neuro microwires, though nothing about the tip was fitted. Like real microwires, it stiffens back from the tip: it keeps the tip's stiffness for 10 mm, then ramps to 2.5 times it at 30 mm, the factor that puts it at the bottom of the published range 20 to 40 mm back. On the 45 real-anatomy routes of the navigation bench, the graded wire reached 28 safely against 26 for a uniform one, with a lower worst overlap (0.26 against 0.28 mm) and 11% fewer steps; a 3.6 times grade, the middle of the range, reached 29 but pushed one route to 0.46 mm. The sheet also states where Lumen still differs:
+The microwire's tip buckles like real neuro microwires, though nothing about the tip was fitted. Like real microwires, it stiffens back from the tip: it keeps the tip's stiffness for 10 mm, then ramps towards 2.5 times it at 30 mm, the bottom of the published range 20 to 40 mm back. The hand holds the wire at 30 mm, so its stiffest bending joint, 28 mm back, reaches 2.35 times the tip (0.038 N in the three-point test, just under the published 0.04 N). On the 45 real-anatomy routes of the navigation bench, the graded wire reached 28 safely against 26 for a uniform one, with a lower worst overlap (0.26 against 0.28 mm) and 11% fewer steps; a 3.6 times grade, the middle of the range, reached 29 but pushed one route to 0.46 mm. The sheet also states where Lumen still differs:
 
 - The hand turns the simulated wire 30 mm from its tip, so twist arrives without the lag a full-length wire shows in tortuous anatomy.
 - The navigation wall is frictionless, so pushing costs nothing.

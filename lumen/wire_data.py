@@ -23,6 +23,8 @@ from __future__ import annotations
 import math
 
 SEGMENT_MM = 2.0                    # the simulated wire's joint spacing (tree_nav.WIRE_SEG_MM)
+SIMULATED_MM = 30.0                 # the full simulated distal length (16 nodes); the hand drives
+                                    # its far end. Short routes simulate fewer nodes.
 GRAM_FORCE_N = 9.80665e-3
 
 # The hand: tree_nav's grip slips at this axial strain of the wire next to it, and the rod's
@@ -139,9 +141,12 @@ def wire_sheet(wire: str) -> dict:
     ei = flexural_rigidity_nmm2(k)
     buckle = tip_buckling_load_n(ei)
     grade = WIRE_GRADE.get(wire)
-    # the published bend is measured 20-40 mm from the tip: take the stiffness at the end of
-    # the simulated length, where a graded wire has reached its full factor
-    bend = three_point_force_n(ei * (grade[0] if grade else 1.0))
+    # the published bend is measured 20-40 mm from the tip; the simulated wire's stiffest
+    # bending joint is its last, one segment short of the hand
+    stiff_mm = SIMULATED_MM - SEGMENT_MM
+    stiff_f = 1.0 if not grade else 1.0 + (grade[0] - 1.0) * min(
+        max((stiff_mm - grade[1]) / (grade[2] - grade[1]), 0.0), 1.0)
+    bend = three_point_force_n(ei * stiff_f)
     rows = []
 
     def row(quantity, label, value, unit, basis, published, note=""):
@@ -156,10 +161,11 @@ def wire_sheet(wire: str) -> dict:
     row("tip_buckle_10mm_n", "Tip buckling load, distal 10 mm", buckle, "N", "prediction",
         _published("tip_buckle_10mm_n", wire), f"{buckle / GRAM_FORCE_N:.2f} gf")
     row("three_point_10mm_1mm_n", "Three-point bend, 10 mm span, 1 mm", bend, "N",
-        "fitted" if grade else "prediction",
+        "model parameter" if grade else "prediction",
         _published("three_point_10mm_1mm_n", wire),
-        (f"at {grade[2]:g} mm from the tip, where the wire has stiffened {grade[0]:g} times; the "
-         "factor is set to the bottom of the published range (20-40 mm from the tip)")
+        (f"at the stiffest simulated joint, {stiff_mm:g} mm from the tip ({stiff_f:.2f} times the "
+         f"tip); the grade reaches {grade[0]:g} times, the bottom of the published range, at "
+         f"{grade[2]:g} mm, where the hand holds the wire")
         if grade else "")
     if wire == "micro":
         row("torque_out_deg_at_360_in", "Tip rotation after one hub turn", 360.0, "deg",

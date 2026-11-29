@@ -41,8 +41,10 @@ def test_the_microwire_stiffens_back_from_the_tip_like_real_ones():
     from lumen.envs.tree_nav import WIRE_GRADE
 
     row = _row(wire_sheet("micro"), "three_point_10mm_1mm_n")
-    assert row["basis"] == "fitted" and row["within_published_range"] is True
-    assert row["lumen"] == pytest.approx(0.04, rel=1e-6)          # bottom of 0.04-0.07 N
+    # the stiffest joint, 28 mm back, is 2.35 times the tip: 0.038 N, just under 0.04-0.07 N
+    assert row["basis"] == "model parameter" and row["within_published_range"] is False
+    assert row["lumen"] == pytest.approx(48 * flexural_rigidity_nmm2(50.0) * 2.35 / 1000.0)
+    assert "28 mm" in row["note"]
     assert wire_sheet("micro")["bend_grade"] == {"factor": 2.5, "soft_mm": 10.0, "full_mm": 30.0}
     assert "0.035" not in WIRE_GRADE and wire_sheet("0.035")["bend_grade"] is None
 
