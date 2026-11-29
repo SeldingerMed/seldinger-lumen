@@ -168,7 +168,7 @@ def test_an_episode_replays_to_the_same_result_and_tampering_is_caught():
     forged["outcome"]["reached"] = True
     assert "digest" in verify_episode(forged, task, env=_arch_env())["errors"][0]
     forged["digest"] = episode_digest(task.name, forged["actions"], forged["outcome"],
-                                      forged["calls"], forged["usage"])
+                                      forged["calls"], forged["usage"], forged["agent"])
     res = verify_episode(forged, task, env=_arch_env())
     assert not res["ok"] and any(e.startswith("reached") for e in res["errors"])
     # every field the board ranks on is recomputed, so a re-digested forgery still fails
@@ -180,12 +180,15 @@ def test_an_episode_replays_to_the_same_result_and_tampering_is_caught():
         if ep["outcome"][key] == value:
             continue
         forged["digest"] = episode_digest(task.name, forged["actions"], forged["outcome"],
-                                          forged["calls"], forged["usage"])
+                                          forged["calls"], forged["usage"], forged["agent"])
         res = verify_episode(forged, task, env=_arch_env())
         assert not res["ok"] and any(e.startswith(key) for e in res["errors"]), key
     # the cost cannot be replayed, but editing it breaks the digest
     forged = json.loads(json.dumps(ep))
     forged["usage"]["cost_usd"] = 0.0
+    assert "digest" in verify_episode(forged, task, env=_arch_env())["errors"][0]
+    forged = json.loads(json.dumps(ep))              # nor can the result be credited elsewhere
+    forged["agent"] = "someone else"
     assert "digest" in verify_episode(forged, task, env=_arch_env())["errors"][0]
 
 
@@ -347,6 +350,42 @@ def test_an_unreadable_reply_is_not_retried(monkeypatch):
     with pytest.raises(RuntimeError, match="unreadable"):
         post({})
     assert hits == [1]
+
+
+def test_a_crash_inside_an_attempt_keeps_the_attempt_and_the_suite_going(tmp_path):
+    _solver()
+    from lumen.agent.openai_runner import run_suite
+
+    class Exploding(_Model):
+        def __call__(self, payload):
+            if len(self.payloads) == 1:
+                raise KeyError("boom")
+            return super().__call__(payload)
+
+    model = Exploding([_reply(("move", {"advance_mm": 2}))] * 2 +
+                      [_reply(("finish", {"reached": False}))])
+    eps = run_suite([_arch_task(), _arch_task()], "m", model, budget_usd=1.0, out_dir=tmp_path,
+                    env=_arch_env())
+    assert len(eps) == 2 and eps[0]["outcome"]["ended_by"] == "internal error"
+    assert "KeyError" in eps[0]["usage"]["error"] and len(list(tmp_path.iterdir())) == 2
+
+
+def test_an_http_error_reports_the_providers_reason_without_the_key(monkeypatch):
+    import io
+    import urllib.error
+
+    from lumen.agent import openai_runner
+
+    def fake_urlopen(req, timeout):
+        raise urllib.error.HTTPError(req.full_url, 402, "Payment Required", {},
+                                     io.BytesIO(b'{"error": "insufficient credits for sk-xyz"}'))
+
+    monkeypatch.setattr(openai_runner.urllib.request, "urlopen", fake_urlopen)
+    post = openai_runner.http_transport("https://example.invalid/v1", "sk-xyz", retries=0)
+    with pytest.raises(RuntimeError) as exc:
+        post({})
+    assert "402" in str(exc.value) and "insufficient credits" in str(exc.value)
+    assert "sk-xyz" not in str(exc.value)
 
 
 def test_the_suite_shares_one_cap(tmp_path):

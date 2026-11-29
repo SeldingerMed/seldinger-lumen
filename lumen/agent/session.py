@@ -136,7 +136,7 @@ JUDGED = ("reached", "safe", "steps", "calls", "max_overlap_mm", "peak_wall_forc
 
 
 def episode_digest(task: str, actions: list, outcome: dict, calls: list | None = None,
-                   usage: dict | None = None) -> str:
+                   usage: dict | None = None, agent: str = "") -> str:
     """SHA-256 over the task, the simulator actions, the tool calls, the judged outcome and the
     usage (tokens and cost).
 
@@ -145,7 +145,8 @@ def episode_digest(task: str, actions: list, outcome: dict, calls: list | None =
     actions and recomputes every judged field. Cost is the exception: it comes from the
     provider's bill, so replay cannot check it, and the board reports it as recorded."""
     judged = {k: outcome.get(k) for k in JUDGED}
-    blob = json.dumps({"protocol": AGENT_PROTOCOL, "task": task, "actions": actions,
+    blob = json.dumps({"protocol": AGENT_PROTOCOL, "task": task, "agent": agent,
+                       "actions": actions,
                        "calls": calls or [], "outcome": judged, "usage": usage or {}},
                       sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(blob.encode()).hexdigest()
@@ -350,7 +351,8 @@ class Session:
 
     def _seal(self):
         e = self.episode
-        e.digest = episode_digest(self.task.name, e.actions, e.outcome, e.calls, e.usage)
+        e.digest = episode_digest(self.task.name, e.actions, e.outcome, e.calls, e.usage,
+                                  e.agent)
 
     def record_usage(self, usage: dict):
         """Attach the run's token and cost record to the finished episode and re-seal it."""
@@ -387,8 +389,10 @@ def verify_episode(episode: dict, task: AgentTask, env=None) -> dict:
     actions = episode.get("actions") or []
     calls = episode.get("calls") or []
     o = episode.get("outcome") or {}
-    if episode_digest(task.name, actions, o, calls, episode.get("usage")) != episode.get("digest"):
-        errors.append("the digest does not match the recorded actions, calls, outcome and usage")
+    if episode_digest(task.name, actions, o, calls, episode.get("usage"),
+                      str(episode.get("agent", ""))) != episode.get("digest"):
+        errors.append("the digest does not match the recorded agent, actions, calls, outcome "
+                      "and usage")
     if errors:
         return {"ok": False, "errors": errors}
     env = env if env is not None else task.make_env()

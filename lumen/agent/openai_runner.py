@@ -62,7 +62,11 @@ def http_transport(base_url: str, api_key: str, timeout: float = 180.0, retries:
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
                     raw = resp.read()
             except urllib.error.HTTPError as exc:
-                last = f"HTTP {exc.code} from {host}"
+                try:                     # the provider's reason (bad key, no credit, ...)
+                    detail = exc.read(400).decode("utf-8", "replace").replace(api_key, "[key]")
+                except Exception:                     # noqa: BLE001
+                    detail = ""
+                last = f"HTTP {exc.code} from {host}" + (f": {detail.strip()}" if detail else "")
                 if exc.code not in (408, 409, 429) and exc.code < 500:
                     break
             except (urllib.error.URLError, TimeoutError) as exc:
@@ -116,81 +120,86 @@ def run_model(task: AgentTask, model: str, post, *, budget_usd: float,
     usage = {"model": model, "budget_usd": budget_usd, "cost_usd": 0.0, "prompt_tokens": 0,
              "completion_tokens": 0, "model_turns": 0}
     idle = 0
-    while not session.done:
-        if usage["cost_usd"] >= budget_usd:
-            session.close("spending cap reached")
-            break
-        if usage["model_turns"] >= task.max_calls + 10:
-            session.close("too many replies without progress")
-            break
-        try:
-            payload = {"model": model, "messages": messages, "tools": tools,
-                       "tool_choice": "auto", "max_tokens": max_tokens,
-                       "temperature": temperature}
-            if request_usage:
-                payload["usage"] = {"include": True}
-            resp = post(payload)
-        except RuntimeError as exc:
-            usage["error"] = str(exc)
-            session.close("API error")
-            break
-        usage["model_turns"] += 1
-        u = resp.get("usage") if isinstance(resp.get("usage"), dict) else {}
-        pt, ct = int(u.get("prompt_tokens") or 0), int(u.get("completion_tokens") or 0)
-        usage["prompt_tokens"] += pt
-        usage["completion_tokens"] += ct
-        cost = u.get("cost")
-        if cost is None and prices is not None and (pt or ct):
-            cost = prices.cost(pt, ct)
-        try:
-            cost = float(cost)
-        except (TypeError, ValueError):
-            cost = float("nan")
-        if not (cost >= 0.0 and cost < float("inf")):
-            usage["error"] = ("the endpoint reported no usable cost or token counts"
-                              if prices is not None else
-                              "the endpoint reported no cost and no prices were given")
-            session.close("cost unknown")
-            break
-        usage["cost_usd"] += cost
-        choices = resp.get("choices") or []
-        if not choices:
-            usage["error"] = "the endpoint returned no choices"
-            session.close("API error")
-            break
-        msg = choices[0].get("message") or {}
-        calls = msg.get("tool_calls") or []
-        messages.append({"role": "assistant", "content": msg.get("content") or "",
-                         **({"tool_calls": calls} if calls else {})})
-        if not calls:
-            idle += 1
-            if idle >= 3:
-                session.close("stopped calling tools")
+    try:                                 # whatever goes wrong, keep the paid-for attempt
+        while not session.done:
+            if usage["cost_usd"] >= budget_usd:
+                session.close("spending cap reached")
                 break
-            messages.append({"role": "user", "content": "Reply with a tool call: move, "
-                                                        "set_view or finish."})
-            continue
-        idle = 0
-        image = None
-        for call in calls:
-            fn = call.get("function") or {}
-            raw = fn.get("arguments")
-            try:                         # a JSON string per the API, an object from some hosts
-                args = raw if isinstance(raw, dict) else json.loads(raw or "{}")
-                if not isinstance(args, dict):
-                    raise ValueError
+            if usage["model_turns"] >= task.max_calls + 10:
+                session.close("too many replies without progress")
+                break
+            try:
+                payload = {"model": model, "messages": messages, "tools": tools,
+                           "tool_choice": "auto", "max_tokens": max_tokens,
+                           "temperature": temperature}
+                if request_usage:
+                    payload["usage"] = {"include": True}
+                resp = post(payload)
+            except RuntimeError as exc:
+                usage["error"] = str(exc)
+                session.close("API error")
+                break
+            usage["model_turns"] += 1
+            u = resp.get("usage") if isinstance(resp.get("usage"), dict) else {}
+            pt, ct = int(u.get("prompt_tokens") or 0), int(u.get("completion_tokens") or 0)
+            usage["prompt_tokens"] += pt
+            usage["completion_tokens"] += ct
+            cost = u.get("cost")
+            if cost is None and prices is not None and (pt or ct):
+                cost = prices.cost(pt, ct)
+            try:
+                cost = float(cost)
             except (TypeError, ValueError):
-                args = {"_unparsed": str(raw)[:200]}
-            result = session.call(fn.get("name", ""), args)
-            messages.append({"role": "tool", "tool_call_id": call.get("id", ""),
-                             "content": result["text"]})
-            image = result["image_png"] or image
-            if session.done:
+                cost = float("nan")
+            if not (cost >= 0.0 and cost < float("inf")):
+                usage["error"] = ("the endpoint reported no usable cost or token counts"
+                                  if prices is not None else
+                                  "the endpoint reported no cost and no prices were given")
+                session.close("cost unknown")
                 break
-        if not session.done and image is not None:
-            messages.append({"role": "user", "content": [
-                {"type": "text", "text": "Fluoroscopy after your last call."}, _image_part(image)]})
-            _prune_images(messages, keep_images)
+            usage["cost_usd"] += cost
+            choices = resp.get("choices") or []
+            if not choices:
+                usage["error"] = "the endpoint returned no choices"
+                session.close("API error")
+                break
+            msg = choices[0].get("message") or {}
+            calls = msg.get("tool_calls") or []
+            messages.append({"role": "assistant", "content": msg.get("content") or "",
+                             **({"tool_calls": calls} if calls else {})})
+            if not calls:
+                idle += 1
+                if idle >= 3:
+                    session.close("stopped calling tools")
+                    break
+                messages.append({"role": "user", "content": "Reply with a tool call: move, "
+                                                            "set_view or finish."})
+                continue
+            idle = 0
+            image = None
+            for call in calls:
+                fn = call.get("function") or {}
+                raw = fn.get("arguments")
+                try:                         # a JSON string per the API, an object from some hosts
+                    args = raw if isinstance(raw, dict) else json.loads(raw or "{}")
+                    if not isinstance(args, dict):
+                        raise ValueError
+                except (TypeError, ValueError):
+                    args = {"_unparsed": str(raw)[:200]}
+                result = session.call(fn.get("name", ""), args)
+                messages.append({"role": "tool", "tool_call_id": call.get("id", ""),
+                                 "content": result["text"]})
+                image = result["image_png"] or image
+                if session.done:
+                    break
+            if not session.done and image is not None:
+                messages.append({"role": "user", "content": [
+                    {"type": "text", "text": "Fluoroscopy after your last call."}, _image_part(image)]})
+                _prune_images(messages, keep_images)
+    except Exception as exc:                          # noqa: BLE001
+        usage["error"] = f"{type(exc).__name__}: {exc}"[:300]
+        if not session.done:
+            session.close("internal error")
     usage["cost_usd"] = round(usage["cost_usd"], 6)
     session.record_usage(usage)
     return session.episode.to_dict()
