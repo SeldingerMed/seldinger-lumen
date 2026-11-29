@@ -41,7 +41,7 @@ def test_ipc_reference_is_penetration_free_under_increasing_load():
 
 def test_crossval_accurate_is_penetration_free_where_fast_penetrates():
     from lumen.newton.crossval import crossval_penetration_free
-    r = crossval_penetration_free(force=400.0)
+    r = crossval_penetration_free()
     assert r["penetration_free"] and r["accurate_penetration"] == 0.0
     if r["fast_penetration"] is not None:               # newton present
         assert r["fast_penetration"] > 0.05             # the compliant fast tier penetrates
