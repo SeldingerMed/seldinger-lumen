@@ -104,10 +104,12 @@ class TestBarrierWallLoad:
 
     def test_tree_barrier_load_grows_with_radius(self):
         asset = procedural.bifurcation(trunk=25.0, branch=15.0)
+        # the radius term of the barrier, on a frictionless wall: friction changes how each
+        # wire settles before this one-step comparison, not how radius enters the contact
         thin = TreeNavEnv(asset, target_node="left_out", max_steps=2,
-                          device="cpu", device_radius_mm=0.05)
+                          device="cpu", device_radius_mm=0.05, wall_friction=0.0)
         thick = TreeNavEnv(asset, target_node="left_out", max_steps=2,
-                           device="cpu", device_radius_mm=0.6)
+                           device="cpu", device_radius_mm=0.6, wall_friction=0.0)
         thin.reset()
         thick.reset()
         thin.sim.step(dt=2.5e-2, substeps=2)
@@ -177,9 +179,9 @@ class TestNavEnvNativeEndpoints:
 
 
 class TestSuiteVersionBump:
-    def test_suite_version_is_v4(self):
+    def test_suite_version_is_current(self):
         from lumen.bench import SUITE_VERSION
-        assert SUITE_VERSION == "lumen-bench/10"
+        assert SUITE_VERSION == "lumen-bench/11"
 
     def test_validator_rejects_v2_scorecard(self):
         from lumen.bench import Scorecard, SUITE, validate_scorecard

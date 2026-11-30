@@ -21,26 +21,36 @@ The sheet's values come from the solver's own stiffness and two standard beam re
 | micro | Three-point bend, 10 mm span, 1 mm | 0.038 N at its stiffest joint, 28 mm back (0.016 N at the tip) | 0.04 to 0.07 N, 20 to 40 mm from the tip (phenox) | model parameter, just under the range |
 | micro | Tip rotation after one hub turn | 360° | 190 to 300° (phenox, ICA to MCA in an SL-10) | model limit |
 | micro | Force to advance through a microcatheter | 0 N | 0.14 to 0.36 N (phenox, ICA to ACA in an SL-10) | model limit |
+| both | Wall friction coefficient | 0.03 | 0.02 to 0.04, catheter on porcine aorta with the glycocalyx intact (Lin 2020) | model parameter, in range |
 | both | Largest push before the hand's grip slips | 1.33 N | needed to advance: 0.14 to 0.36 N (phenox) | model parameter |
 
 The microwire's tip buckles like real neuro microwires, though nothing about the tip was fitted. Like real microwires, it stiffens back from the tip: it keeps the tip's stiffness for 10 mm, then ramps towards 2.5 times it at 30 mm, the bottom of the published range 20 to 40 mm back. The hand holds the wire at 30 mm, so its stiffest bending joint, 28 mm back, reaches 2.35 times the tip (0.038 N in the three-point test, just under the published 0.04 N). On the 45 real-anatomy routes of the navigation bench, the graded wire reached 28 safely against 26 for a uniform one, with a lower worst overlap (0.26 against 0.28 mm) and 11% fewer steps; a 3.6 times grade, the middle of the range, reached 29 but pushed one route to 0.46 mm. The sheet also states where Lumen still differs:
 
 - The hand turns the simulated wire 30 mm from its tip, so twist arrives without the lag a full-length wire shows in tortuous anatomy.
-- The navigation wall is frictionless, so pushing costs nothing.
-- The hand can push with up to 1.33 N before its grip slips, about four times the force real operators need to advance a microwire. A wire that meets resistance is pushed that hard, so this limit, not the wire, sets the size of the wall forces in a run.
+- The wire is not simulated inside a microcatheter, so advancing it through one costs nothing.
+- The hand can push with up to 1.33 N before its grip slips, about four times the force real operators need to advance a microwire.
+
+## Wall friction
+
+In the vessel-tree navigation environment (`TreeNavEnv`: every shipped scan, the agent suite and the branching benchmark tasks) the wall resists sliding with Coulomb friction, coefficient 0.03 (`tree_nav.WALL_FRICTION`, or `wall_friction=` per environment; 0 makes the wall frictionless). The single-tube environments keep a frictionless wall. Lin et al. (2020) measured 0.02 to 0.04 for a catheter sliding on porcine aorta in phosphate-buffered saline with the endothelial glycocalyx intact, and 0.35 to 0.6 once the glycocalyx was stripped. Their catheter had no hydrophilic coat, so a coated wire should be no grippier. For comparison, stEVE uses 0.1 by default. CathSim sets 0.1 on its wire and phantom but gives both MuJoCo's `condim 1`, which is frictionless contact.
+
+On the 45 real-anatomy routes the scripted operator reached 26 safely at 0.03, against 28 with a frictionless wall. The difference is in small intracranial vessels.
 
 ## Wall force in runs
 
 Each step's peak wall load is also reported as a device-referenced force, `info["wall_force_n"]`, beside the native `wall_load_max`. Recorded runs (`lumen view --run`, `--save-run`) store it with every frame, together with the wire's tightest bend radius and how far the hand and the tip have turned, and the viewer plots it under the replay.
 
+It is the largest load on any one patch of wall during the step, so it can exceed the hand's push. A wire bent inside a narrow vessel presses on the wall with its own stiffness. In vessels under about 1 mm across, the wall's contact band (it starts pushing 0.3 mm before the wire touches) adds to that, and the largest readings come from there.
+
 ## Modelling limits
 
 - Only the distal 30 mm of the wire is simulated. The hand drives its proximal end, so the shaft behind it is perfectly stiff and transmits push and twist without loss.
 - The microwire's bending stiffness ramps from its tip value at 10 mm to 2.5 times it at 30 mm; the 0.035 inch wire is uniform.
-- In the navigation environments the vessel wall is frictionless.
+- In `TreeNavEnv`, wall friction is isotropic Coulomb at 0.03; the single-tube environments are frictionless. It acts on the wall's contact force, which starts 0.3 mm before the wire touches, so in vessels under about 1 mm across the wire feels wall load and friction without touching.
 - Motion is quasi-static: the wire settles each step, so it has no realistic inertia or whip.
 
 ## Sources
 
 - Qiu MY, Suskin CB, Becerra-Garcia JJ, Roberts SH, et al. *Quantification of the flexural rigidity of endovascular surgical devices using three-point bending tests.* Research Square preprint (2023). doi:10.21203/rs.3.rs-3736325/v1. CC BY 4.0. Not peer reviewed.
+- Lin C, Kaper HJ, Li W, Splinter R, Sharma PK. *Role of endothelial glycocalyx in sliding friction at the catheter-blood vessel interface.* Sci Rep 10, 11855 (2020). doi:10.1038/s41598-020-68870-x. CC BY 4.0.
 - phenox GmbH. *pORTAL 14 steerable hydrophilic guidewire*, brochure KIF-0039B (2020). Manufacturer data on file. Values are read off its charts, to about half a gridline. The tip-buckling chart prints no unit; newtons is the only reading that fits the makers' published tips of about 1 gram-force.

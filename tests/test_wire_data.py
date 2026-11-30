@@ -91,7 +91,34 @@ def test_the_sheet_reports_where_lumen_misses_the_data():
     for quantity in ("torque_out_deg_at_360_in", "insertion_force_n"):
         assert _row(sheet, quantity)["basis"] == "model limit"
         assert _row(sheet, quantity)["within_published_range"] is False
-    assert any("frictionless" in a for a in sheet["assumptions"])
+    assert any("wall friction is isotropic Coulomb" in a for a in sheet["assumptions"])
+
+
+def test_the_wall_friction_is_the_measured_one_and_reaches_the_simulator():
+    import inspect
+
+    from lumen.envs.tree_nav import WALL_FRICTION, TreeNavEnv
+
+    for wire in ("micro", "0.035"):
+        row = _row(wire_sheet(wire), "wall_friction")
+        assert row["lumen"] == WALL_FRICTION and row["within_published_range"] is True
+        assert row["published"][0]["source"] == "lin2020"
+    sig = inspect.signature(TreeNavEnv.__init__)
+    assert sig.parameters["wall_friction"].default == WALL_FRICTION
+
+
+def test_the_environment_hands_its_wall_friction_to_the_contact_solve():
+    pytest.importorskip("warp")
+    pytest.importorskip("newton")
+    from lumen.assets import procedural
+    from lumen.envs.tree_nav import TreeNavEnv
+
+    with pytest.raises(ValueError):
+        TreeNavEnv(procedural.straight_tube(80.0, 2.0), device="cpu", wall_friction=-0.1)
+    env = TreeNavEnv(procedural.straight_tube(80.0, 2.0), device="cpu", wall_friction=0.05)
+    env.reset()
+    solver = env.sim.solver
+    assert (solver._tree_mu_along, solver._tree_mu_across) == pytest.approx((0.05, 0.05))
 
 
 def test_the_hand_constants_are_the_simulators_defaults():

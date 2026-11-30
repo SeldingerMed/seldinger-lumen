@@ -129,6 +129,10 @@ WIRES = {"micro": (0.2, 50.0), "0.035": (0.45, 900.0)}
 # lumen.wire_data). The microwire keeps its tip stiffness for 10 mm, then ramps to this
 # factor at 30 mm, the end of the simulated length: (factor, soft_mm, full_mm).
 WIRE_GRADE = {"micro": (2.5, 10.0, 30.0)}
+# Coulomb friction between the wire and the vessel wall, the middle of the 0.02 to 0.04 that
+# Lin et al. (Sci Rep 2020) measured for a catheter sliding on porcine aorta with its
+# endothelial glycocalyx intact (lumen.wire_data).
+WALL_FRICTION = 0.03
 # ``wire="auto"`` takes the 0.035 inch wire when every vessel of the route is at least this
 # wide (mean lumen radius, as ``guide_start`` measures it), else the microwire.
 WIDE_ROUTE_MIN_R_MM = 3.0
@@ -156,7 +160,8 @@ class TreeNavEnv:
                  settle_steps: int = 10, quasi_static: bool = True,
                  vbd_iterations: int | None = None, aim_tip: bool = False,
                  start_node: str | None = None, wire: str = "micro",
-                 bend_stiffness: float | None = None, grip_strain: float | None = 0.02):
+                 bend_stiffness: float | None = None, grip_strain: float | None = 0.02,
+                 wall_friction: float = WALL_FRICTION):
         """``density`` is the wire's mass per cubic millimetre in the solver's units (None
         gives 1e-2, see below). ``feed_stop_pen_mm`` stops feeding, for the rest of a step,
         once any part of the wire presses that far into the wall. The pushed end is driven
@@ -197,6 +202,9 @@ class TreeNavEnv:
         held end, over the segment length); 0.02 keeps that load a small fraction of what
         the wall can hold back. None turns it off. Like the feed limits, the grip only acts
         when ``feed_stop_pen_mm`` is not None.
+        ``wall_friction`` is the Coulomb coefficient between the wire and the vessel wall,
+        isotropic; it defaults to ``WALL_FRICTION``, the middle of the published range for a
+        catheter on porcine aorta (lumen.wire_data). 0 makes the wall frictionless.
         ``density`` defaults to 1e-2 (nitinol is about 6.5e-3 g/mm^3); the solver's default
         of 1 makes the wire so heavy that its inertia stretches and kinks it.
 
@@ -306,6 +314,9 @@ class TreeNavEnv:
         if grip_strain is not None and not (np.isfinite(grip_strain) and 0.0 < grip_strain < 1.0):
             raise ValueError("grip_strain must be None or between 0 and 1")
         self.grip_strain = None if grip_strain is None else float(grip_strain)
+        self.wall_friction = float(wall_friction)
+        if not (np.isfinite(self.wall_friction) and self.wall_friction >= 0.0):
+            raise ValueError("wall_friction must be finite and not negative")
         # The wire is laid along the route at reset, so it must fit: 16 nodes (30 mm), or as
         # many 2 mm segments as fit a shorter route.
         fit = _wire_fit(self.L)
@@ -527,6 +538,31 @@ class TreeNavEnv:
         gap = (pos[i + 1] - h * axis[i + 1]) - (pos[i] + h * axis[i])
         return float(np.mean(np.einsum("ij,ij->i", gap, axis[i]))) / WIRE_SEG_MM
 
+    def narrowest_lumen(self) -> tuple[float, float]:
+        """The narrowest lumen along the route, in mm, and how far along the route it lies.
+
+        Each point is scored with the radius the wall barrier holds there (``blended_R_grid``:
+        a scanned vessel's closing end cap held open, junctions blended), averaged around the
+        vessel, and placed along the route by its own edge's position in it. A route narrower
+        than the wire (``device_radius_mm``) cannot be followed without going through the
+        wall; on a scan that is usually signal lost in a small artery (TOF-MRA flow dropout),
+        not a real narrowing."""
+        theta = np.linspace(0.0, 2.0 * np.pi, 16, endpoint=False)
+        best, node = (float("inf"), 0.0), self.start_node
+        for ei, (a, _) in zip(self.route, self._route_ranges):
+            e = self.tree.edges[ei]
+            length = float(e.frame.length)
+            s = np.union1d(np.asarray(e.lf.s, float), np.arange(0.0, length, 0.25))
+            s = s[(s >= 0.0) & (s <= length)]
+            R = self.tree.blended_R_grid(ei, s, theta).mean(axis=1)
+            forward = e.node_a == node
+            node = e.node_b if forward else e.node_a
+            k = int(np.argmin(R))
+            if R[k] < best[0]:
+                at = a + (s[k] if forward else length - s[k])
+                best = (float(R[k]), float(min(at, self.L)))
+        return best
+
     def _contain(self) -> float:
         """Deepest wall penetration of the wire, after putting back any node that went more than
         `contain_tol_mm` through the wall. The wall barrier is a soft penalty with a finite
@@ -554,7 +590,7 @@ class TreeNavEnv:
             qd = sim.state_0.body_qd.numpy()
             for b, (pen, n) in zip(ids, moved.values()):
                 # back onto the wall, without the outward part of its motion; sliding along the
-                # wall is kept (the wall is frictionless here)
+                # wall is kept (friction acts in the contact solve, not in this correction)
                 q[b, :3] = q[b, :3] - pen * n
                 if qp is not None:
                     v = q[b, :3] + pen * n - qp[b, :3]
@@ -589,7 +625,9 @@ class TreeNavEnv:
                                           route_centerline=np.asarray(self.route_frame.points),
                                           density=self.density,
                                           bend_stiffness=self.bend_stiffness,
-                                          bend_grade=self.bend_grade)
+                                          bend_grade=self.bend_grade,
+                                          mu_along=self.wall_friction,
+                                          mu_across=self.wall_friction)
             self._settle()
         self.sim.reset()
         self.steps = 0

@@ -29,7 +29,7 @@ import numpy as np
 
 from lumen.agent import render
 
-AGENT_PROTOCOL = "lumen-agent/2"
+AGENT_PROTOCOL = "lumen-agent/3"   # 3: wall friction, re-set suite
 SAFETY_MAX_PEN = 0.3              # mm of wall overlap, as lumen.bench
 ROADMAP_CACHE = 8                 # road-maps kept, one per recent C-arm view
 MAX_ADVANCE_MM = 20.0
