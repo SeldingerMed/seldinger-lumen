@@ -98,7 +98,8 @@ ASSUMPTIONS = (
     "shaft behind it is perfectly stiff and transmits push and twist without loss.",
     "The microwire's bending stiffness keeps its tip value for 10 mm and ramps to 2.5 times it "
     "at 30 mm (tree_nav.WIRE_GRADE); the 0.035 inch wire is uniform along the simulated 30 mm.",
-    "Wall friction is isotropic Coulomb, 0.03 (tree_nav.WALL_FRICTION). It acts on the wall's "
+    "In TreeNavEnv wall friction is isotropic Coulomb, 0.03 (tree_nav.WALL_FRICTION); the "
+    "single-tube environments are frictionless. It acts on the wall's "
     "contact force, which starts 0.3 mm before the wire touches the wall, so in vessels under "
     "about 1 mm across the wire feels wall load and friction without touching.",
     "Motion is quasi-static: the wire settles each step, so it has no realistic inertia or whip.",

@@ -32,7 +32,7 @@ The microwire's tip buckles like real neuro microwires, though nothing about the
 
 ## Wall friction
 
-The wall resists sliding with Coulomb friction, coefficient 0.03 (`tree_nav.WALL_FRICTION`, or `wall_friction=` per environment; 0 makes the wall frictionless). Lin et al. (2020) measured 0.02 to 0.04 for a catheter sliding on porcine aorta in phosphate-buffered saline with the endothelial glycocalyx intact, and 0.35 to 0.6 once the glycocalyx was stripped. Their catheter had no hydrophilic coat, so a coated wire should be no grippier. For comparison, stEVE uses 0.1 by default. CathSim sets 0.1 on its wire and phantom but gives both MuJoCo's `condim 1`, which is frictionless contact.
+In the vessel-tree navigation environment (`TreeNavEnv`: every shipped scan, the agent suite and the branching benchmark tasks) the wall resists sliding with Coulomb friction, coefficient 0.03 (`tree_nav.WALL_FRICTION`, or `wall_friction=` per environment; 0 makes the wall frictionless). The single-tube environments keep a frictionless wall. Lin et al. (2020) measured 0.02 to 0.04 for a catheter sliding on porcine aorta in phosphate-buffered saline with the endothelial glycocalyx intact, and 0.35 to 0.6 once the glycocalyx was stripped. Their catheter had no hydrophilic coat, so a coated wire should be no grippier. For comparison, stEVE uses 0.1 by default. CathSim sets 0.1 on its wire and phantom but gives both MuJoCo's `condim 1`, which is frictionless contact.
 
 On the 45 real-anatomy routes the scripted operator reached 26 safely at 0.03, against 28 with a frictionless wall. The difference is in small intracranial vessels.
 
@@ -46,7 +46,7 @@ It is the largest load on any one patch of wall during the step, so it can excee
 
 - Only the distal 30 mm of the wire is simulated. The hand drives its proximal end, so the shaft behind it is perfectly stiff and transmits push and twist without loss.
 - The microwire's bending stiffness ramps from its tip value at 10 mm to 2.5 times it at 30 mm; the 0.035 inch wire is uniform.
-- Wall friction is isotropic Coulomb at 0.03. It acts on the wall's contact force, which starts 0.3 mm before the wire touches, so in vessels under about 1 mm across the wire feels wall load and friction without touching.
+- In `TreeNavEnv`, wall friction is isotropic Coulomb at 0.03; the single-tube environments are frictionless. It acts on the wall's contact force, which starts 0.3 mm before the wire touches, so in vessels under about 1 mm across the wire feels wall load and friction without touching.
 - Motion is quasi-static: the wire settles each step, so it has no realistic inertia or whip.
 
 ## Sources

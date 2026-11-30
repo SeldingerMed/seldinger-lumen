@@ -91,7 +91,7 @@ def test_the_sheet_reports_where_lumen_misses_the_data():
     for quantity in ("torque_out_deg_at_360_in", "insertion_force_n"):
         assert _row(sheet, quantity)["basis"] == "model limit"
         assert _row(sheet, quantity)["within_published_range"] is False
-    assert any("Wall friction" in a for a in sheet["assumptions"])
+    assert any("wall friction is isotropic Coulomb" in a for a in sheet["assumptions"])
 
 
 def test_the_wall_friction_is_the_measured_one_and_reaches_the_simulator():
