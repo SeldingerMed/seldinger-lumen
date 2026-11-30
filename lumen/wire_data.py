@@ -47,6 +47,11 @@ SOURCES = {
         "phenox GmbH. pORTAL 14 steerable hydrophilic guidewire, brochure KIF-0039B (2020), "
         "manufacturer data on file. Values read off its charts."
     ),
+    "lin2020": (
+        "Lin C, Kaper HJ, Li W, Splinter R, Sharma PK. Role of endothelial glycocalyx in sliding "
+        "friction at the catheter-blood vessel interface. Sci Rep 10, 11855 (2020), "
+        "doi:10.1038/s41598-020-68870-x, CC BY 4.0."
+    ),
 }
 
 # (wire, value, source). chart-read values are estimates to about half a gridline.
@@ -74,6 +79,12 @@ PUBLISHED = {
         "micro": [("pORTAL 14", 300, "phenox"), ("Transend EX", 280, "phenox"),
                   ("Traxcess 14", 190, "phenox"), ("Synchro2", 200, "phenox")],
     },
+    "wall_friction": {
+        # a 2 mm catheter without a hydrophilic coat, reciprocating on porcine aorta in PBS with
+        # the endothelial glycocalyx intact (0.35 to 0.6 once the glycocalyx is removed)
+        wire: [("catheter on porcine aorta, glycocalyx intact", (0.02, 0.04), "lin2020")]
+        for wire in ("micro", "0.035")
+    },
     "insertion_force_n": {
         # average force to advance the wire in an SL-10 from the ICA into the ACA
         "micro": [("pORTAL 14", 0.14, "phenox"), ("Transend EX", 0.16, "phenox"),
@@ -87,7 +98,9 @@ ASSUMPTIONS = (
     "shaft behind it is perfectly stiff and transmits push and twist without loss.",
     "The microwire's bending stiffness keeps its tip value for 10 mm and ramps to 2.5 times it "
     "at 30 mm (tree_nav.WIRE_GRADE); the 0.035 inch wire is uniform along the simulated 30 mm.",
-    "In the navigation environments (tree_nav) the vessel wall is frictionless.",
+    "Wall friction is isotropic Coulomb, 0.03 (tree_nav.WALL_FRICTION). It acts on the wall's "
+    "contact force, which starts 0.3 mm before the wire touches the wall, so in vessels under "
+    "about 1 mm across the wire feels wall load and friction without touching.",
     "Motion is quasi-static: the wire settles each step, so it has no realistic inertia or whip.",
 )
 
@@ -133,7 +146,7 @@ def _within(value: float, published: list[dict]) -> bool | None:
 
 def wire_sheet(wire: str) -> dict:
     """The data sheet for one of ``tree_nav.WIRES``: Lumen's value next to published ones."""
-    from lumen.envs.tree_nav import WIRE_GRADE, WIRES
+    from lumen.envs.tree_nav import WALL_FRICTION, WIRE_GRADE, WIRES
 
     if wire not in WIRES:
         raise ValueError(f"unknown wire {wire!r}; Lumen's wires are {sorted(WIRES)}")
@@ -174,11 +187,14 @@ def wire_sheet(wire: str) -> dict:
             "lag a full-length wire shows")
         row("insertion_force_n", "Force to advance through a microcatheter", 0.0, "N",
             "model limit", _published("insertion_force_n", wire),
-            "the navigation wall is frictionless")
+            "the wire is not simulated inside a microcatheter")
+    row("wall_friction", "Wall friction coefficient", WALL_FRICTION, "", "model parameter",
+        _published("wall_friction", wire),
+        "the middle of the measured range; the measurement is a catheter without a hydrophilic "
+        "coat, so a coated wire is if anything slipperier")
     row("hand_push_limit_n", "Largest push before the hand's grip slips", hand_push_limit_n(),
         "N", "model parameter", _published("insertion_force_n", wire),
-        "compared with the force real operators need to advance the wire; wall forces in "
-        "Lumen's runs are set by this push")
+        "compared with the force real operators need to advance the wire")
     return {
         "wire": wire,
         "diameter_mm": 2.0 * radius_mm,

@@ -429,7 +429,7 @@ def test_an_mcp_client_lists_tools_and_drives_the_wire(tmp_path):
 
     assert call("move", {})["isError"]                       # no task yet
     assert call("start_task", {"task": "nope"})["isError"]
-    started = call("start_task", {"task": "tof-left-mca"})
+    started = call("start_task", {"task": "tof-right-mca"})
     assert [c["type"] for c in started["content"]] == ["text", "image"]
     moved = call("move", {"advance_mm": 4})
     assert not moved["isError"] and moved["content"][1]["mimeType"] == "image/png"
@@ -484,7 +484,7 @@ def test_the_mcp_stream_carries_only_protocol_messages(tmp_path, capsys):
     replies = [json.loads(x) for x in out.getvalue().splitlines()]
     assert replies[0] == {"jsonrpc": "2.0", "id": 1, "result": {}}
     assert replies[1]["error"]["code"] == -32700
-    assert "tof-left-mca" in replies[2]["result"]["content"][0]["text"]
+    assert "tof-right-mca" in replies[2]["result"]["content"][0]["text"]
     assert capsys.readouterr().out == ""
 
 
@@ -499,6 +499,23 @@ def test_every_task_names_a_shipped_case_and_vessel():
     for t in SUITE:
         _, names = cases.load(t.case)
         assert t.target in names["vessels"], (t.name, t.target)
+
+
+def test_every_task_can_be_reached_without_going_through_the_wall():
+    # a route narrower than the wire anywhere (on scans, signal lost in a small artery) can
+    # only be "reached" through the wall, which no agent should be asked to do
+    _solver()
+    from lumen import cases
+    from lumen.agent.suite import SUITE
+
+    for t in SUITE:
+        env = cases.make_env(t.case, t.target, device="cpu")
+        radius, at = env.narrowest_lumen()
+        assert radius >= env.device_radius_mm, (t.name, radius, at)
+    # the check finds a real one: the TOF scan's left MCA thins to about 0.11 mm at 217 mm
+    env = cases.make_env("head-tof-mra", "left middle cerebral artery", device="cpu")
+    radius, at = env.narrowest_lumen()
+    assert radius < env.device_radius_mm and 210.0 < at < 225.0
 
 
 def test_the_board_ranks_safe_reach_then_progress_then_cost(tmp_path):

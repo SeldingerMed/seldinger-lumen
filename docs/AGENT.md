@@ -42,10 +42,12 @@ The run is zero-shot: the model gets the briefing, the tools and the frames, and
 
 | Tier | Tasks | What it means |
 |---|---|---|
-| easy | right ICA (TOF MRA), left MCA (CTA aneurysm case), left common carotid | reached by a scripted operator in under 70 steps |
+| easy | right ICA (TOF MRA), right MCA (CTA aneurysm case), left common carotid | reached by a scripted operator in under 70 steps |
 | medium | abdomen right iliac, right PComm (TOF MRA), aorta left iliac | reached by the script in 70 to 150 steps |
-| hard | right ACA (CTA aneurysm case), left ICA (head-neck CTA), brachiocephalic trunk | reached by the script in more than 150 steps |
-| open | left and right MCA (TOF MRA), right ACA (head-neck CTA) | not reached by the script in the 400-step procedure time |
+| hard | left ICA and left carotid siphon (head-neck CTA), brachiocephalic trunk | reached by the script in more than 150 steps |
+| open | left common carotid from the aortic arch, right MCA (TOF MRA), right ACA (head-neck CTA) | not reached by the script in the 400-step procedure time |
+
+Every task's vessel is at least as wide as the wire all the way to the target (`TreeNavEnv.narrowest_lumen`), so every task can be reached without going through the wall. Scans can lose a small artery's signal and draw it narrower than any wire; routes like that are left out.
 
 The scripted reference (`lumen agent run --model scripted`) reads the route from the simulator, which no agent sees, so it is a reference line rather than a competitor.
 

@@ -22,7 +22,7 @@ SUITE = (
     # easy: the scripted operator reaches these in under 70 steps
     AgentTask("tof-right-ica", "head-tof-mra", "right infraclinoid internal carotid artery",
               "easy"),
-    AgentTask("cta-left-mca", "head-cta-aneurysm", "left middle cerebral artery", "easy"),
+    AgentTask("cta-right-mca", "head-cta-aneurysm", "right middle cerebral artery", "easy"),
     AgentTask("neck-left-cca", "head-neck-cta", "left common carotid artery", "easy"),
     # medium: 70 to 150 steps
     AgentTask("abdomen-right-iliac", "abdomen-cta", "right iliac artery", "medium"),
@@ -30,11 +30,13 @@ SUITE = (
               "medium"),
     AgentTask("aorta-left-iliac", "aorta-cta", "left iliac artery", "medium"),
     # hard: more than 150 steps
-    AgentTask("cta-right-aca", "head-cta-aneurysm", "right anterior cerebral artery", "hard"),
     AgentTask("neck-left-ica", "head-neck-cta", "left internal carotid artery", "hard"),
+    AgentTask("neck-left-siphon", "head-neck-cta", "left infraclinoid internal carotid artery",
+              "hard"),
     AgentTask("neck-brachiocephalic", "head-neck-cta", "brachiocephalic trunk", "hard"),
-    # open: not reached in the 400-step procedure time
-    AgentTask("tof-left-mca", "head-tof-mra", "left middle cerebral artery", "open"),
+    # open: not reached in the 400-step procedure time. Every route is at least as wide as
+    # the wire all the way (TreeNavEnv.narrowest_lumen), so each can be reached safely.
+    AgentTask("aorta-left-cca", "aorta-cta", "left common carotid artery", "open"),
     AgentTask("tof-right-mca", "head-tof-mra", "right middle cerebral artery", "open"),
     AgentTask("neck-right-aca", "head-neck-cta", "right anterior cerebral artery", "open"),
 )
