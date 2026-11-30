@@ -40,7 +40,7 @@ reports raw/native-safe/crash rates for each split, and records the train-minus-
 generalization gap in `forward-baseline-heldout.json`.
 
 The suite version moves whenever the simulated dynamics change: the current suites are
-`lumen-bench/10` and `lumen-bench/heldout/8`. Scorecards, replays and held-out reports
+`lumen-bench/11` and `lumen-bench/heldout/9`. Scorecards, replays and held-out reports
 written under an earlier version are refused by the current validators; run the benchmark
 again to produce them under the current version rather than relabelling old files.
 

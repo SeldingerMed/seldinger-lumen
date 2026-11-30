@@ -501,6 +501,39 @@ def test_every_task_names_a_shipped_case_and_vessel():
         assert t.target in names["vessels"], (t.name, t.target)
 
 
+def _tapered_end(end_radius, span_mm, flat_mm=0.0):
+    """A 40 mm straight vessel 0.6 mm in radius that narrows linearly to ``end_radius`` over
+    ``span_mm`` and then runs on at that radius for its last ``flat_mm``."""
+    from lumen.assets import procedural
+    from lumen.core.lumen_field import LumenField
+
+    asset = procedural.straight_tube(40.0, 0.6, n=161)
+    s = np.linspace(0.0, 40.0, 161)
+    start = 40.0 - flat_mm - span_mm
+    R = np.clip(0.6 + (end_radius - 0.6) * (s - start) / span_mm, end_radius, 0.6)
+    lf = LumenField(s, np.array([0.0]), R[:, None])
+    pts = np.stack([np.zeros_like(s), np.zeros_like(s), s], axis=1)
+    asset.edges = [procedural._edge_from_polyline("e0", "n0", "n1", pts, lf)]
+    return asset
+
+
+def test_the_narrowest_lumen_is_the_one_the_wall_holds():
+    _solver()
+    from lumen.envs.tree_nav import TreeNavEnv
+
+    # a narrowing that runs on into the route's end does not close there, so it is not a scan
+    # cap: the wall holds it as it is, and it is reported inside the last 2 mm
+    env = TreeNavEnv(_tapered_end(0.12, 10.0, flat_mm=1.5), target_node="n1", device="cpu",
+                     device_radius_mm=0.2)
+    radius, at = env.narrowest_lumen()
+    assert radius == pytest.approx(0.12, abs=0.005) and at > env.L - 2.0
+    # a vessel that closes sharply at its free end is a scan cap, held open by the wall
+    env = TreeNavEnv(_tapered_end(0.05, 0.8), target_node="n1", device="cpu",
+                     device_radius_mm=0.2)
+    radius, _ = env.narrowest_lumen()
+    assert radius > 0.5
+
+
 def test_every_task_can_be_reached_without_going_through_the_wall():
     # a route narrower than the wire anywhere (on scans, signal lost in a small artery) can
     # only be "reached" through the wall, which no agent should be asked to do

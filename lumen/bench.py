@@ -50,9 +50,10 @@ from lumen.envs.registration import make_nav_stenotic, make_nav_tube, make_tree_
 # bends as in the contact kernel; 7: the room past a junction end is measured from the end
 # point; 8: the contact wall never stands outside the scanned wall between its samples; 9: the
 # hand lets the wire slip past the grip strain, and pull-backs are fed piece by piece; 10: a
-# tip read behind its last tracked place is found again however far back).
+# tip read behind its last tracked place is found again however far back; 11: the wall has
+# Coulomb friction).
 # Scores and replays from an earlier version are refused.
-SUITE_VERSION = "lumen-bench/10"
+SUITE_VERSION = "lumen-bench/11"
 REPLAY_PROTOCOL_VERSION = "lumen-bench-replay/1"
 SAFETY_MAX_PEN = 0.3
 STAT_METRICS = (

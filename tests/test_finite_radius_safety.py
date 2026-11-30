@@ -179,9 +179,9 @@ class TestNavEnvNativeEndpoints:
 
 
 class TestSuiteVersionBump:
-    def test_suite_version_is_v4(self):
+    def test_suite_version_is_current(self):
         from lumen.bench import SUITE_VERSION
-        assert SUITE_VERSION == "lumen-bench/10"
+        assert SUITE_VERSION == "lumen-bench/11"
 
     def test_validator_rejects_v2_scorecard(self):
         from lumen.bench import Scorecard, SUITE, validate_scorecard

@@ -32,7 +32,7 @@ The microwire's tip buckles like real neuro microwires, though nothing about the
 
 ## Wall friction
 
-The wall resists sliding with Coulomb friction, coefficient 0.03 (`tree_nav.WALL_FRICTION`, or `wall_friction=` per environment; 0 makes the wall frictionless). Lin et al. (2020) measured 0.02 to 0.04 for a catheter sliding on porcine aorta in saline with the endothelial glycocalyx intact, and 0.35 to 0.6 once the glycocalyx was stripped. Their catheter had no hydrophilic coat, so a coated wire should be no grippier. For comparison, stEVE uses 0.1 by default. CathSim sets 0.1 on its wire and phantom but gives both MuJoCo's `condim 1`, which is frictionless contact.
+The wall resists sliding with Coulomb friction, coefficient 0.03 (`tree_nav.WALL_FRICTION`, or `wall_friction=` per environment; 0 makes the wall frictionless). Lin et al. (2020) measured 0.02 to 0.04 for a catheter sliding on porcine aorta in phosphate-buffered saline with the endothelial glycocalyx intact, and 0.35 to 0.6 once the glycocalyx was stripped. Their catheter had no hydrophilic coat, so a coated wire should be no grippier. For comparison, stEVE uses 0.1 by default. CathSim sets 0.1 on its wire and phantom but gives both MuJoCo's `condim 1`, which is frictionless contact.
 
 On the 45 real-anatomy routes the scripted operator reached 26 safely at 0.03, against 28 with a frictionless wall. The difference is in small intracranial vessels.
 

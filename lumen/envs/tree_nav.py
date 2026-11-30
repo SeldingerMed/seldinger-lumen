@@ -539,25 +539,28 @@ class TreeNavEnv:
         return float(np.mean(np.einsum("ij,ij->i", gap, axis[i]))) / WIRE_SEG_MM
 
     def narrowest_lumen(self) -> tuple[float, float]:
-        """The narrowest mean lumen radius along the route, in mm, and how far along the route
-        it lies. The last 2 mm are left out: a scanned vessel closes in its end cap there. A
-        route narrower than the wire (``device_radius_mm``) cannot be followed without going
-        through the wall; on a scan that is usually signal lost in a small artery (TOF-MRA
-        flow dropout), not a real narrowing."""
-        best = (float("inf"), 0.0)
-        for ei in self.route:
+        """The narrowest lumen along the route, in mm, and how far along the route it lies.
+
+        Each point is scored with the radius the wall barrier holds there (``blended_R_grid``:
+        a scanned vessel's closing end cap held open, junctions blended), averaged around the
+        vessel, and placed along the route by its own edge's position in it. A route narrower
+        than the wire (``device_radius_mm``) cannot be followed without going through the
+        wall; on a scan that is usually signal lost in a small artery (TOF-MRA flow dropout),
+        not a real narrowing."""
+        theta = np.linspace(0.0, 2.0 * np.pi, 16, endpoint=False)
+        best, node = (float("inf"), 0.0), self.start_node
+        for ei, (a, _) in zip(self.route, self._route_ranges):
             e = self.tree.edges[ei]
-            s = np.asarray(e.lf.s, float)
-            R = np.asarray(e.lf.R, float).reshape(len(s), -1).mean(axis=1)
-            pts, cum = np.asarray(e.frame.points, float), np.asarray(e.frame.cum_s, float)
-            for i in np.argsort(R):
-                if R[i] >= best[0]:
-                    break
-                p = np.array([np.interp(s[i], cum, pts[:, k]) for k in range(3)])
-                at = float(self.route_frame.project(p).s)
-                if at <= self.L - 2.0:
-                    best = (float(R[i]), at)
-                    break
+            length = float(e.frame.length)
+            s = np.union1d(np.asarray(e.lf.s, float), np.arange(0.0, length, 0.25))
+            s = s[(s >= 0.0) & (s <= length)]
+            R = self.tree.blended_R_grid(ei, s, theta).mean(axis=1)
+            forward = e.node_a == node
+            node = e.node_b if forward else e.node_a
+            k = int(np.argmin(R))
+            if R[k] < best[0]:
+                at = a + (s[k] if forward else length - s[k])
+                best = (float(R[k]), float(min(at, self.L)))
         return best
 
     def _contain(self) -> float:
