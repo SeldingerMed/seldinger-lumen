@@ -1,0 +1,419 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lumen: guidewire simulation on real vascular anatomy</title>
+<meta name="description" content="Lumen is an open-source endovascular simulator and reinforcement-learning environment. Navigate a guidewire through vessels from real CTA and MRA scans, watch it in 3D and through a simulated C-arm, and benchmark any agent.">
+<meta property="og:title" content="Lumen: guidewire simulation on real vascular anatomy">
+<meta property="og:description" content="Open-source endovascular simulation on real CTA and MRA anatomy, with published wire mechanics and an agent benchmark.">
+<meta property="og:image" content="https://seldingermed.github.io/seldinger-lumen/assets/site/hero.jpg">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="assets/mark.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Newsreader:opsz,wght@6..72,400;6..72,500&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #0a0c10;
+    --bg2: #10131a;
+    --card: #141822;
+    --ink: #ece9e2;
+    --mute: #9a9ca3;
+    --dim: #6a6d75;
+    --rule: rgba(236, 233, 226, 0.12);
+    --red: #d4483a;
+    --wire: #9fd8ff;
+    --amber: #f0773d;
+    --serif: "Newsreader", Georgia, serif;
+    --sans: "IBM Plex Sans", system-ui, -apple-system, sans-serif;
+    --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+    --w: 1180px;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 400 17px/1.6 var(--sans); -webkit-font-smoothing: antialiased; }
+  a { color: inherit; }
+  img, video { display: block; max-width: 100%; }
+  .wrap { max-width: var(--w); margin: 0 auto; padding: 0 28px; }
+  code, pre { font-family: var(--mono); font-size: 0.86em; }
+
+  /* nav */
+  nav.top { position: sticky; top: 0; z-index: 10; backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    background: rgba(10, 12, 16, 0.72); border-bottom: 1px solid var(--rule); }
+  nav.top .wrap { display: flex; align-items: center; gap: 28px; height: 60px; }
+  .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; font: 500 20px var(--serif); letter-spacing: 0.01em; }
+  .brand img { width: 22px; height: 22px; }
+  nav.top .links { display: flex; gap: 22px; margin-left: auto; font-size: 14px; color: var(--mute); }
+  nav.top .links a { text-decoration: none; }
+  nav.top .links a:hover { color: var(--ink); }
+  .gh { display: inline-flex; align-items: center; gap: 8px; padding: 7px 14px; border: 1px solid var(--rule); border-radius: 999px;
+    font-size: 14px; text-decoration: none; }
+  .gh:hover { border-color: var(--ink); }
+
+  /* hero */
+  header.hero { position: relative; min-height: min(92vh, 860px); display: flex; align-items: flex-end; overflow: hidden; border-bottom: 1px solid var(--rule); }
+  header.hero video { position: absolute; top: 0; bottom: 0; left: 30%; width: 70%; height: 100%; object-fit: cover; object-position: 50% 45%;
+    filter: brightness(1.45) saturate(1.1); }
+  header.hero::after { content: ""; position: absolute; inset: 0;
+    background: linear-gradient(90deg, rgba(10,12,16,1) 0%, rgba(10,12,16,0.9) 34%, rgba(10,12,16,0.15) 62%, rgba(10,12,16,0) 80%),
+                linear-gradient(0deg, rgba(10,12,16,1) 0%, rgba(10,12,16,0) 30%); }
+  header.hero .wrap { position: relative; z-index: 1; width: 100%; padding-bottom: 72px; }
+  .eyebrow { font: 500 12px var(--mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--amber); }
+  h1 { font: 400 clamp(44px, 6.4vw, 84px)/1.02 var(--serif); letter-spacing: -0.02em; margin: 18px 0 22px; max-width: 12ch; }
+  .lede { font-size: clamp(17px, 1.6vw, 20px); color: #cfcdc6; max-width: 34em; margin: 0 0 32px; }
+  .ctas { display: flex; flex-wrap: wrap; gap: 12px; }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 12px 20px; border-radius: 8px; font-weight: 500; font-size: 15px;
+    text-decoration: none; border: 1px solid var(--rule); background: rgba(255,255,255,0.03); }
+  .btn.primary { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+  .btn:hover { border-color: var(--ink); }
+  .caption { margin-top: 40px; font: 400 12.5px/1.5 var(--mono); color: var(--dim); max-width: 58em; }
+
+  /* stats */
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); border-bottom: 1px solid var(--rule); }
+  .stats div { padding: 30px 28px; border-right: 1px solid var(--rule); }
+  .stats div:last-child { border-right: 0; }
+  .stats b { display: block; font: 400 38px/1 var(--serif); margin-bottom: 8px; }
+  .stats span { font-size: 14px; color: var(--mute); }
+
+  /* sections */
+  section { padding: 112px 0; border-bottom: 1px solid var(--rule); }
+  .kicker { font: 500 12px var(--mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--mute); margin-bottom: 18px; }
+  .kicker i { font-style: normal; color: var(--amber); margin-right: 10px; }
+  h2 { font: 400 clamp(32px, 4vw, 52px)/1.08 var(--serif); letter-spacing: -0.015em; margin: 0 0 20px; max-width: 22ch; text-wrap: balance; }
+  h3 { font: 500 18px/1.3 var(--sans); margin: 0 0 8px; }
+  p.intro { color: #c9c7c0; font-size: 18px; max-width: 40em; margin: 0 0 56px; }
+  .muted { color: var(--mute); }
+
+  /* cases */
+  .cases { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+  .case { background: var(--card); border: 1px solid var(--rule); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; }
+  .case video, .case img { aspect-ratio: 4 / 3; width: 100%; object-fit: cover; background: #0c0f15; }
+  .case .body { padding: 18px 20px 20px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+  .tag { font: 500 11px var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--wire); }
+  .case p { margin: 0; font-size: 14.5px; color: var(--mute); }
+  .case .src { margin-top: auto; padding-top: 10px; font: 400 11.5px/1.45 var(--mono); color: var(--dim); }
+  .case.gen { justify-content: center; padding: 28px; background: transparent; border-style: dashed; }
+  .case.gen code { color: var(--ink); }
+
+  /* import */
+  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-bottom: 40px; }
+  .step { border-top: 1px solid var(--ink); padding-top: 20px; }
+  .step .n { font: 500 12px var(--mono); color: var(--amber); margin-bottom: 12px; display: block; }
+  .step p { margin: 0; color: var(--mute); font-size: 15.5px; }
+  pre.term { background: var(--bg2); border: 1px solid var(--rule); border-radius: 10px; padding: 22px 24px; margin: 0; overflow-x: auto;
+    line-height: 1.7; color: #d8d6cf; }
+  pre.term .c { color: var(--dim); }
+  pre.term .p { color: var(--amber); user-select: none; }
+
+  /* two column feature */
+  .split { display: grid; grid-template-columns: 1.15fr 1fr; gap: 56px; align-items: center; }
+  .split.rev { grid-template-columns: 1fr 1.15fr; }
+  .split > *, .bench > *, .steps > *, .cases > * { min-width: 0; }
+  .split .media { border-radius: 12px; overflow: hidden; border: 1px solid var(--rule); background: #000; }
+  ul.ticks { list-style: none; padding: 0; margin: 24px 0 0; }
+  ul.ticks li { padding: 12px 0 12px 26px; border-top: 1px solid var(--rule); position: relative; color: #cfcdc6; font-size: 15.5px; }
+  ul.ticks li::before { content: ""; position: absolute; left: 2px; top: 21px; width: 9px; height: 2px; background: var(--amber); }
+  .looks { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 18px; }
+  .looks figure { margin: 0; }
+  .looks img { border-radius: 8px; border: 1px solid var(--rule); aspect-ratio: 16 / 10; object-fit: cover; width: 100%; }
+  .looks figcaption { font: 400 12px var(--mono); color: var(--dim); margin-top: 8px; }
+
+  /* physics */
+  table.data { width: 100%; border-collapse: collapse; font-size: 15px; }
+  table.data th { text-align: left; font: 500 11.5px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim);
+    padding: 0 16px 12px 0; border-bottom: 1px solid var(--rule); }
+  table.data td { padding: 16px 16px 16px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  table.data td.v { font: 400 22px/1.2 var(--serif); white-space: nowrap; }
+  table.data td.s { font: 400 12.5px/1.5 var(--mono); color: var(--dim); }
+  .note { margin-top: 22px; font-size: 14.5px; color: var(--mute); }
+
+  /* benchmark */
+  .bench { display: grid; grid-template-columns: 1fr 1fr; gap: 56px; align-items: start; }
+  .tiers { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
+  .tier { background: var(--card); border: 1px solid var(--rule); border-radius: 10px; padding: 18px 18px 14px; }
+  .tier h3 { display: flex; justify-content: space-between; font-size: 15px; }
+  .tier h3 span { font: 400 12px var(--mono); color: var(--dim); }
+  .tier ul { list-style: none; margin: 10px 0 0; padding: 0; font-size: 14px; color: var(--mute); }
+  .tier li { padding: 3px 0; }
+  .tier.open { border-color: rgba(240, 119, 61, 0.45); }
+  .score { margin-top: 26px; font-size: 15px; color: var(--mute); }
+  .score b { color: var(--ink); font-weight: 500; }
+
+  /* resources */
+  .res { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0; border-top: 1px solid var(--rule); }
+  .res a { display: block; padding: 22px 22px 22px 0; border-bottom: 1px solid var(--rule); text-decoration: none; }
+  .res a:hover h3 { color: var(--amber); }
+  .res p { margin: 0; color: var(--mute); font-size: 14.5px; }
+
+  footer { padding: 48px 0 64px; color: var(--dim); font-size: 14px; }
+  footer .wrap { display: flex; flex-wrap: wrap; gap: 18px 32px; align-items: center; }
+  footer a { color: var(--mute); }
+
+  @media (max-width: 980px) {
+    nav.top .links { display: none; }
+    nav.top .gh { margin-left: auto; }
+    .stats { grid-template-columns: repeat(2, 1fr); }
+    .stats div:nth-child(2) { border-right: 0; }
+    .stats div:nth-child(-n+2) { border-bottom: 1px solid var(--rule); }
+    .cases, .steps, .res { grid-template-columns: 1fr 1fr; }
+    .split, .split.rev, .bench { grid-template-columns: 1fr; gap: 36px; }
+    header.hero video { left: 0; width: 100%; }
+    header.hero::after { background: linear-gradient(0deg, rgba(10,12,16,1) 10%, rgba(10,12,16,0.7) 60%, rgba(10,12,16,0.35) 100%); }
+  }
+  @media (max-width: 620px) {
+    .cases, .steps, .res, .looks, .tiers { grid-template-columns: 1fr; }
+    section { padding: 80px 0; }
+    nav.top .gh span { display: none; }
+    table.data thead { display: none; }
+    table.data tr { display: grid; grid-template-columns: 1fr auto; gap: 4px 14px; padding: 14px 0; border-bottom: 1px solid var(--rule); }
+    table.data td { border: 0; padding: 0; }
+    table.data td.s { grid-column: 1 / -1; }
+  }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+
+<nav class="top" aria-label="Main">
+  <div class="wrap">
+    <a class="brand" href="./"><img src="assets/mark.svg" alt="">Lumen</a>
+    <div class="links">
+      <a href="#anatomy">Anatomy</a>
+      <a href="#import">Your scans</a>
+      <a href="#views">Views</a>
+      <a href="#physics">Physics</a>
+      <a href="#benchmark">Benchmark</a>
+      <a href="#start">Get started</a>
+    </div>
+    <a class="gh" href="https://github.com/SeldingerMed/seldinger-lumen">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      <span>GitHub</span>
+    </a>
+  </div>
+</nav>
+
+<header class="hero">
+  <video src="assets/site/hero.mp4" poster="assets/site/hero.jpg" autoplay muted loop playsinline aria-label="A simulated guidewire advancing up the left carotid artery on a real head and neck CTA"></video>
+  <div class="wrap">
+    <div class="eyebrow">Open-source endovascular simulation</div>
+    <h1>Guidewires on real anatomy.</h1>
+    <p class="lede">Lumen is a simulator and reinforcement-learning environment for endovascular navigation. Load a CTA or MRA, steer a guidewire through the patient's own vessels, watch it in 3D and through a simulated C-arm, and score any agent on reaching the target without pushing through the wall.</p>
+    <div class="ctas">
+      <a class="btn primary" href="#start">Get started</a>
+      <a class="btn" href="https://github.com/SeldingerMed/seldinger-lumen">View on GitHub</a>
+      <a class="btn" href="AGENT.html">Agent benchmark</a>
+    </div>
+    <p class="caption">Recorded in Lumen: a microwire travels up the left carotid into the internal carotid artery on an open head and neck CTA, 186 steps, no wall overlap. Scan: Blagosklonova et al., Zenodo 2025, CC BY 4.0.</p>
+  </div>
+</header>
+
+<div class="stats">
+  <div><b>5</b><span>real CTA and MRA cases ship with Lumen</span></div>
+  <div><b>Any</b><span>DICOM, NIfTI or NRRD scan you import</span></div>
+  <div><b>μ 0.03</b><span>wall friction, from tissue measurements</span></div>
+  <div><b>12</b><span>benchmark tasks, every episode checkable by replay</span></div>
+</div>
+
+<section id="anatomy">
+  <div class="wrap">
+    <div class="kicker"><i>01</i>Real anatomy</div>
+    <h2>Patient vessels, not tubes.</h2>
+    <p class="intro">Five cases from openly licensed scans ship in the box: head and neck, intracranial, aortic and abdominal. Each one comes with named arteries to aim for. Lumen keeps only the vessel geometry, about a megabyte per case, and credits every source.</p>
+    <div class="cases">
+      <article class="case">
+        <video src="assets/site/case-neck.mp4" poster="assets/site/case-neck.jpg" autoplay muted loop playsinline preload="metadata" aria-label="Head and neck CTA with a wire run to the left internal carotid"></video>
+        <div class="body">
+          <span class="tag">CTA · neck and head</span>
+          <h3>Head and neck</h3>
+          <p>Aortic arch to the circle of Willis. Targets from the brachiocephalic trunk to the anterior cerebral arteries.</p>
+          <div class="src">Blagosklonova et al., Zenodo 2025 · CC BY 4.0</div>
+        </div>
+      </article>
+      <article class="case">
+        <video src="assets/site/case-tof.mp4" poster="assets/site/case-tof.jpg" autoplay muted loop playsinline preload="metadata" aria-label="Time-of-flight MRA of the head with a wire in the right internal carotid"></video>
+        <div class="body">
+          <span class="tag">TOF-MRA · head</span>
+          <h3>Intracranial MRA</h3>
+          <p>Carotid siphons, middle and anterior cerebral arteries and the communicating arteries, from a non-contrast scan.</p>
+          <div class="src">Di Noto et al., Lausanne TOF-MRA Aneurysm Cohort, OpenNeuro ds003949 · CC0</div>
+        </div>
+      </article>
+      <article class="case">
+        <video src="assets/site/case-aneurysm.mp4" poster="assets/site/case-aneurysm.jpg" autoplay muted loop playsinline preload="metadata" aria-label="Head CTA with an aneurysm and a wire run to the right middle cerebral artery"></video>
+        <div class="body">
+          <span class="tag">CTA · head</span>
+          <h3>Intracranial aneurysm</h3>
+          <p>A head CTA with an aneurysm you can target directly, alongside the cerebral arteries around it.</p>
+          <div class="src">Blagosklonova et al., Zenodo 2025 · CC BY 4.0</div>
+        </div>
+      </article>
+      <article class="case">
+        <video src="assets/site/case-aorta.mp4" poster="assets/site/case-aorta.jpg" autoplay muted loop playsinline preload="metadata" aria-label="Aortic CTA with a wire run to the left iliac artery"></video>
+        <div class="body">
+          <span class="tag">CTA · chest to pelvis</span>
+          <h3>Aortic vessel tree</h3>
+          <p>Arch to the iliac arteries, with the supra-aortic branches. Navigate up into the arch or down to the legs.</p>
+          <div class="src">Radl et al., AVT, Data in Brief 2022 · CC BY 4.0</div>
+        </div>
+      </article>
+      <article class="case">
+        <video src="assets/site/case-abdomen.mp4" poster="assets/site/case-abdomen.jpg" autoplay muted loop playsinline preload="metadata" aria-label="Abdominal and pelvic CTA with a wire run to the right iliac artery"></video>
+        <div class="body">
+          <span class="tag">CTA · abdomen and pelvis</span>
+          <h3>Abdomen and pelvis</h3>
+          <p>Abdominal aorta to both iliac arteries, from the TotalSegmentator open CT dataset.</p>
+          <div class="src">Wasserthal et al., TotalSegmentator, Radiology: AI 2023 · CC BY 4.0</div>
+        </div>
+      </article>
+      <article class="case gen">
+        <span class="tag">Generated</span>
+        <h3>Synthetic anatomy, any size</h3>
+        <p>Procedural vessels for training at scale: <code>arch</code>, <code>tortuous</code>, <code>bifurcation</code> and <code>tube</code>. Every tool on this page works on them the same way.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section id="import">
+  <div class="wrap">
+    <div class="kicker"><i>02</i>Your scans</div>
+    <h2>Bring your own CTA or MRA.</h2>
+    <p class="intro">Point Lumen at a scan folder and it finds and names the arteries, then writes anatomy the solver can navigate. It all runs on your machine; nothing is uploaded.</p>
+    <div class="steps">
+      <div class="step"><span class="n">1 · Load</span><h3>DICOM, NIfTI or NRRD</h3><p>Contrast CTA or time-of-flight MRA, head to pelvis. A ready-made vessel mask works too, including a 3D Slicer segmentation with its names.</p></div>
+      <div class="step"><span class="n">2 · Segment</span><h3>The right model for the region</h3><p>Head scans go to the RSNA 2025 intracranial artery model, body scans to TotalSegmentator. Lumen asks once before installing either, then remembers.</p></div>
+      <div class="step"><span class="n">3 · Navigate</span><h3>Named targets</h3><p>The import lists every artery it found. Open it in the viewer or train on it, exactly like a shipped case.</p></div>
+    </div>
+<pre class="term"><span class="p">$ </span>pip install -e ".[scan]"
+<span class="p">$ </span>lumen import /path/to/dicom-folder --out my-case
+<span class="p">$ </span>lumen view my-case --target "left middle cerebral artery" --run
+<span class="c"># or in Python</span>
+<span class="p">&gt;&gt;&gt; </span>from lumen import cases
+<span class="p">&gt;&gt;&gt; </span>env = cases.make_env("my-case", "left middle cerebral artery")</pre>
+    <p class="note">Full guide: <a href="import.html">importing a scan</a>.</p>
+  </div>
+</section>
+
+<section id="views">
+  <div class="wrap">
+    <div class="split">
+      <div class="media"><video src="assets/site/carm.mp4" poster="assets/site/carm.jpg" autoplay muted loop playsinline preload="metadata" aria-label="Simulated C-arm image of the head and neck vessels as the gantry rotates"></video></div>
+      <div>
+        <div class="kicker"><i>03</i>Views and replays</div>
+        <h2>See it the way the C&#8209;arm does.</h2>
+        <p class="muted">The viewer puts the vessels in 3D beside a simulated fluoroscopy image, and plays any recorded run back step by step.</p>
+        <ul class="ticks">
+          <li>Drag to rotate; AP, lateral, LAO/RAO and cranial/caudal presets</li>
+          <li>Simulated C-arm with contrast-filled vessels, linked to the 3D view or set on its own</li>
+          <li>Step-by-step replay, with the wall force plotted under the timeline and the bend and twist at every step</li>
+          <li>One self-contained HTML file per case or run, readable offline and easy to share</li>
+        </ul>
+      </div>
+    </div>
+    <div class="looks">
+      <figure><img src="assets/site/look-monitor.jpg" alt="Viewer in the Monitor look" loading="lazy"><figcaption>Monitor</figcaption></figure>
+      <figure><img src="assets/site/look-anatomy.jpg" alt="Viewer in the Anatomy look" loading="lazy"><figcaption>Anatomy</figcaption></figure>
+      <figure><img src="assets/site/look-glass.jpg" alt="Viewer in the Glass look" loading="lazy"><figcaption>Glass</figcaption></figure>
+    </div>
+  </div>
+</section>
+
+<section id="physics">
+  <div class="wrap">
+    <div class="split rev">
+      <div>
+        <div class="kicker"><i>04</i>Wire physics</div>
+        <h2>Numbers you can check.</h2>
+        <p class="muted">Lumen's wires are deformable rods whose forces carry real units. Stiffness is fitted to one bench measurement, and the rest of the sheet sits beside published data. <code>lumen wires</code> prints the full sheet.</p>
+        <p class="note">Every run records the wall force in newtons, the wire's tightest bend and how far the hand and tip have turned, frame by frame. Details and sources: <a href="WIRE_DATA.html">wire data</a>.</p>
+      </div>
+      <table class="data">
+        <thead><tr><th>Quantity</th><th>Lumen</th><th>Published</th></tr></thead>
+        <tbody>
+          <tr><td>0.035&Prime; wire, distal flexural rigidity</td><td class="v">6 N·mm²</td><td class="s">Glidewire 6 N·mm², three-point bending (Qiu et al. 2023)</td></tr>
+          <tr><td>Microwire tip buckling, distal 10 mm</td><td class="v">0.0082 N</td><td class="s">0.0065 to 0.014 N across four neuro microwires (manufacturer data, phenox)</td></tr>
+          <tr><td>Microwire stiffness ramp</td><td class="v">10 → 30 mm</td><td class="s">stiffening 20 to 40 mm from the tip (manufacturer data, phenox)</td></tr>
+          <tr><td>Wall friction coefficient</td><td class="v">0.03</td><td class="s">0.02 to 0.04, catheter on artery with the glycocalyx intact (Lin et al., Sci Rep 2020)</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section id="benchmark">
+  <div class="wrap">
+    <div class="bench">
+      <div>
+        <div class="kicker"><i>05</i>Agent benchmark</div>
+        <h2>Plug in any model.</h2>
+        <p class="muted">An agent drives the wire the way an interventionalist does: with tools, watching fluoroscopy. A frontier model behind a chat API, an RL policy, a script or a person at an MCP client all get the same seat, and the simulator, not the agent, decides whether the wire arrived.</p>
+<pre class="term" style="margin-top:28px"><span class="c"># any MCP client</span>
+{"mcpServers": {"lumen": {"command": "lumen",
+  "args": ["agent", "mcp", "--out", "runs"]}}}
+
+<span class="c"># any OpenAI-compatible endpoint, with a hard spend cap</span>
+<span class="p">$ </span>lumen agent run --model &lt;model-id&gt; --budget-usd 10 --out runs/mine
+<span class="p">$ </span>lumen agent board runs/mine</pre>
+        <p class="score">Ranked on <b>safe reach</b>: the target reached with the wire never more than 0.3 mm into the wall. Then progress, then cost. Every episode stores each action with a SHA-256 digest, and <code>lumen agent verify</code> replays it without the agent and recomputes every judged field.</p>
+      </div>
+      <div>
+        <div class="tiers">
+          <div class="tier"><h3>Easy <span>3 tasks</span></h3><ul><li>Right internal carotid, MRA</li><li>Right middle cerebral, CTA</li><li>Left common carotid, neck CTA</li></ul></div>
+          <div class="tier"><h3>Medium <span>3 tasks</span></h3><ul><li>Right iliac, abdominal CTA</li><li>Right posterior communicating, MRA</li><li>Left iliac, aortic CTA</li></ul></div>
+          <div class="tier"><h3>Hard <span>3 tasks</span></h3><ul><li>Left internal carotid, neck CTA</li><li>Brachiocephalic trunk, neck CTA</li><li>Left carotid siphon, neck CTA</li></ul></div>
+          <div class="tier open"><h3>Open <span>3 tasks</span></h3><ul><li>Left common carotid from the aorta</li><li>Right middle cerebral, MRA</li><li>Right anterior cerebral, neck CTA</li></ul></div>
+        </div>
+        <p class="note">Tiers are set by the steps a privileged scripted operator needs. It reaches all nine easy, medium and hard targets safely; the open tier is where it runs out of time, and where an agent can go further. <a href="AGENT.html">Benchmark details</a>.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="start">
+  <div class="wrap">
+    <div class="kicker"><i>06</i>Get started</div>
+    <h2>Running in a minute.</h2>
+    <p class="intro">Python, runs on a CPU, no GPU needed. Apache-2.0.</p>
+<pre class="term"><span class="p">$ </span>git clone https://github.com/SeldingerMed/seldinger-lumen
+<span class="p">$ </span>cd seldinger-lumen
+<span class="p">$ </span>pip install -e ".[dev]"
+<span class="p">$ </span>lumen doctor
+<span class="p">$ </span>lumen cases                                      <span class="c"># the real anatomy that ships, with credits</span>
+<span class="p">$ </span>lumen view head-cta-aneurysm --target aneurysm --run
+<span class="p">$ </span>lumen view arch --target carotid --run           <span class="c"># generated anatomy works the same way</span></pre>
+    <div class="res" style="margin-top:56px">
+      <a href="https://github.com/SeldingerMed/seldinger-lumen#readme"><h3>README</h3><p>Install, environments, datasets and the full CLI.</p></a>
+      <a href="import.html"><h3>Import a scan</h3><p>Segmentation models, consent, masks and limits.</p></a>
+      <a href="AGENT.html"><h3>Agent benchmark</h3><p>Tools, tasks, scoring and verification.</p></a>
+      <a href="WIRE_DATA.html"><h3>Wire data</h3><p>Units, calibration, friction and sources.</p></a>
+      <a href="EPISODE_SCHEMA.html"><h3>Episode schema</h3><p>What a recorded run contains.</p></a>
+      <a href="assets/launch/lumen-preprint.pdf"><h3>Preprint</h3><p>The original Lumen paper (PDF).</p></a>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span>Lumen is built by <a href="https://seldinger.med">Seldinger</a>.</span>
+    <span>Code: Apache-2.0. Anatomy: see <a href="https://github.com/SeldingerMed/seldinger-lumen/blob/master/NOTICE">NOTICE</a> for each scan's source and licence.</span>
+    <span>For research and education; not a medical device.</span>
+  </div>
+</footer>
+
+<script>
+  // pause looping videos that are off screen, and all of them for reduced motion
+  (function () {
+    var vids = Array.prototype.slice.call(document.querySelectorAll("video"));
+    var still = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (still) { vids.forEach(function (v) { v.removeAttribute("autoplay"); v.pause(); }); return; }
+    if (!("IntersectionObserver" in window)) return;
+    var io = new IntersectionObserver(function (es) {
+      es.forEach(function (e) { if (e.isIntersecting) { var p = e.target.play(); if (p && p.catch) p.catch(function () {}); } else e.target.pause(); });
+    }, { threshold: 0.15 });
+    vids.forEach(function (v) { io.observe(v); });
+  })();
+</script>
+</body>
+</html>
