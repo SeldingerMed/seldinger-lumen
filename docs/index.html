@@ -68,7 +68,6 @@
     text-decoration: none; border: 1px solid var(--rule); background: rgba(255,255,255,0.03); }
   .btn.primary { background: var(--ink); color: var(--bg); border-color: var(--ink); }
   .btn:hover { border-color: var(--ink); }
-  .caption { margin-top: 40px; font: 400 12.5px/1.5 var(--mono); color: var(--dim); max-width: 58em; }
 
   /* stats */
   .stats { display: grid; grid-template-columns: repeat(4, 1fr); border-bottom: 1px solid var(--rule); }
@@ -98,10 +97,6 @@
   .case.gen code { color: var(--ink); }
 
   /* import */
-  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-bottom: 40px; }
-  .step { border-top: 1px solid var(--ink); padding-top: 20px; }
-  .step .n { font: 500 12px var(--mono); color: var(--amber); margin-bottom: 12px; display: block; }
-  .step p { margin: 0; color: var(--mute); font-size: 15.5px; }
   pre.term { background: var(--bg2); border: 1px solid var(--rule); border-radius: 10px; padding: 22px 24px; margin: 0; overflow-x: auto;
     line-height: 1.7; color: #d8d6cf; }
   pre.term .c { color: var(--dim); }
@@ -110,7 +105,7 @@
   /* two column feature */
   .split { display: grid; grid-template-columns: 1.15fr 1fr; gap: 56px; align-items: center; }
   .split.rev { grid-template-columns: 1fr 1.15fr; }
-  .split > *, .bench > *, .steps > *, .cases > * { min-width: 0; }
+  .split > *, .bench > *, .cases > * { min-width: 0; }
   .split .media { border-radius: 12px; overflow: hidden; border: 1px solid var(--rule); background: #000; }
   ul.ticks { list-style: none; padding: 0; margin: 24px 0 0; }
   ul.ticks li { padding: 12px 0 12px 26px; border-top: 1px solid var(--rule); position: relative; color: #cfcdc6; font-size: 15.5px; }
@@ -157,13 +152,13 @@
     .stats { grid-template-columns: repeat(2, 1fr); }
     .stats div:nth-child(2) { border-right: 0; }
     .stats div:nth-child(-n+2) { border-bottom: 1px solid var(--rule); }
-    .cases, .steps, .res { grid-template-columns: 1fr 1fr; }
+    .cases, .res { grid-template-columns: 1fr 1fr; }
     .split, .split.rev, .bench { grid-template-columns: 1fr; gap: 36px; }
     header.hero video { left: 0; width: 100%; }
     header.hero::after { background: linear-gradient(0deg, rgba(10,12,16,1) 10%, rgba(10,12,16,0.7) 60%, rgba(10,12,16,0.35) 100%); }
   }
   @media (max-width: 620px) {
-    .cases, .steps, .res, .looks, .tiers { grid-template-columns: 1fr; }
+    .cases, .res, .looks, .tiers { grid-template-columns: 1fr; }
     section { padding: 80px 0; }
     nav.top .gh span { display: none; }
     table.data thead { display: none; }
@@ -205,7 +200,6 @@
       <a class="btn" href="https://github.com/SeldingerMed/seldinger-lumen">View on GitHub</a>
       <a class="btn" href="AGENT.html">Agent benchmark</a>
     </div>
-    <p class="caption">Recorded in Lumen: a microwire travels up the left carotid into the internal carotid artery on an open head and neck CTA, 186 steps, no wall overlap. Scan: Blagosklonova et al., Zenodo 2025, CC BY 4.0.</p>
   </div>
 </header>
 
@@ -229,15 +223,6 @@
           <h3>Head and neck</h3>
           <p>Aortic arch to the circle of Willis. Targets from the brachiocephalic trunk to the anterior cerebral arteries.</p>
           <div class="src">Blagosklonova et al., Zenodo 2025 · CC BY 4.0</div>
-        </div>
-      </article>
-      <article class="case">
-        <video src="assets/site/case-tof.mp4" poster="assets/site/case-tof.jpg" autoplay muted loop playsinline preload="metadata" aria-label="Time-of-flight MRA of the head with a wire in the right internal carotid"></video>
-        <div class="body">
-          <span class="tag">TOF-MRA · head</span>
-          <h3>Intracranial MRA</h3>
-          <p>Carotid siphons, middle and anterior cerebral arteries and the communicating arteries, from a non-contrast scan.</p>
-          <div class="src">Di Noto et al., Lausanne TOF-MRA Aneurysm Cohort, OpenNeuro ds003949 · CC0</div>
         </div>
       </article>
       <article class="case">
@@ -280,13 +265,7 @@
   <div class="wrap">
     <div class="kicker"><i>02</i>Your scans</div>
     <h2>Bring your own CTA or MRA.</h2>
-    <p class="intro">Point Lumen at a scan folder and it finds and names the arteries, then writes anatomy the solver can navigate. It all runs on your machine; nothing is uploaded.</p>
-    <div class="steps">
-      <div class="step"><span class="n">1 · Load</span><h3>DICOM, NIfTI or NRRD</h3><p>Contrast CTA or time-of-flight MRA, head to pelvis. A ready-made vessel mask works too, including a 3D Slicer segmentation with its names.</p></div>
-      <div class="step"><span class="n">2 · Segment</span><h3>The right model for the region</h3><p>Head scans go to the RSNA 2025 intracranial artery model, body scans to TotalSegmentator. Lumen asks once before installing either, then remembers.</p></div>
-      <div class="step"><span class="n">3 · Navigate</span><h3>Named targets</h3><p>The import lists every artery it found. Open it in the viewer or train on it, exactly like a shipped case.</p></div>
-    </div>
-<pre class="term"><span class="p">$ </span>pip install -e ".[scan]"
+<pre class="term" style="margin-top:40px"><span class="p">$ </span>pip install -e ".[scan]"
 <span class="p">$ </span>lumen import /path/to/dicom-folder --out my-case
 <span class="p">$ </span>lumen view my-case --target "left middle cerebral artery" --run
 <span class="c"># or in Python</span>
