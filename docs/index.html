@@ -86,9 +86,10 @@
   .muted { color: var(--mute); }
 
   /* cases */
-  .cases { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+  .cases { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px; }
+  .cases .case.gen { grid-column: 1 / -1; }
   .case { background: var(--card); border: 1px solid var(--rule); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; }
-  .case video, .case img { aspect-ratio: 4 / 3; width: 100%; object-fit: cover; background: #0c0f15; }
+  .case video, .case img { aspect-ratio: 16 / 10; width: 100%; object-fit: cover; background: #0c0f15; }
   .case .body { padding: 18px 20px 20px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
   .tag { font: 500 11px var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--wire); }
   .case p { margin: 0; font-size: 14.5px; color: var(--mute); }
