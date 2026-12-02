@@ -17,6 +17,7 @@ CMP = "cath" + "sim"
 LABEL = {("lumen", "single"): "Lumen, 1 env", ("lumen", "single, 2.5k grid"): "Lumen, 1 env\n(2.5k-step grid)",
          ("lumen", "best"): "Lumen, batched",
          (CMP, "single"): "Cath" + "Sim, 1 env", (CMP, "best"): "Cath" + "Sim, parallel workers"}
+TICK = {**LABEL, (CMP, "best"): "Cath" + "Sim,\nparallel workers"}     # bar labels: wrapped so neighbours don't touch
 COLOR = {("lumen", "single"): "#2a9d8f", ("lumen", "single, 2.5k grid"): "#7cc5bb", ("lumen", "best"): "#1d6f66",
          (CMP, "single"): "#e76f51", (CMP, "best"): "#b5452b"}
 CURVE_KEYS = [k for k in LABEL if k[1] != "single, 2.5k grid"]
@@ -73,7 +74,7 @@ def main(argv=None):
                 if (r["sim"], r["config"], r["task"]) == (*key, task) and r["hours_to_target"] is not None:
                     # "v": reached at the first checkpoint, so the value is an upper bound
                     ax.plot(i, r["hours_to_target"], "kv" if r.get("reached_at_first_checkpoint") else "k.", ms=5)
-        ax.set_xticks(range(len(keys)), [f"{LABEL[k]}\n{summ[f'{k[0]}/{k[1]}/{task}']['reached']}/"
+        ax.set_xticks(range(len(keys)), [f"{TICK[k]}\n{summ[f'{k[0]}/{k[1]}/{task}']['reached']}/"
                                          f"{summ[f'{k[0]}/{k[1]}/{task}']['runs']} reached 90%" for k in keys],
                       fontsize=8)
         ax.set(title=f"{task.upper()}: hours to 90% success (mean, 95% CI)", ylabel="hours")
