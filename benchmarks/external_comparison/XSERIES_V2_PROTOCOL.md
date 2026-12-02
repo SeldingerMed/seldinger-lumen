@@ -139,3 +139,28 @@ retrained. All other runs are new.
      if a run is at >= 90% at its first checkpoint, "rsfine" per Amendment 4). The fixed-start Lumen runs
      ("main", "best", "fine") stay on disk, are listed in the manifest as superseded, and are not used for
      any v2 headline. Comparator runs are unchanged.
+6. 2026-12-02, reporting notes recorded after every run finished (no run, metric or threshold changed).
+   - Amendment 4 results: the 2,500-step grid puts the first Lumen single-environment snapshot at >= 90% at
+     15,000 steps for BCA seeds 1 and 5 and at 7,500, 7,500 and 10,000 steps for LCCA seeds 0, 1 and 5. BCA
+     seed 0 crossed at its second 25,000-step checkpoint (50,000 steps), so Amendment 4 does not apply to it
+     and it has no 2,500-step row.
+   - Comparator best configuration: SubprocVecEnv with 2 workers trained at 21.9 (BCA) and 21.6 (LCCA)
+     env-steps/s averaged over the three seeds; the 20 s probe in Amendment 3 measured 27.37 with random
+     actions. Hours to 90% use each run's own training throughput, as preregistered.
+   - Safety readouts: the comparator's tip-wall contact force is measured by `eval_comparator_contact.py`
+     on each final model over the same 100 evaluation seeds (definition and rationale in XSERIES_PROTOCOL.md);
+     the BCA single-environment models reuse that evaluation from v1. Lumen's surface overlap and wall load
+     come from the final-model evaluation episodes written by `train_sb3.py`, against Lumen's stated 0.3 mm
+     overlap limit on the imported geometry (conversion error in Amendment 1). `xseries_v2_safety.py` writes
+     one table per simulator.
+
+## Commands (after the runs)
+```
+python make_spec.py runs.json best                     # lists every run and curve file, prints what is missing
+python -m benchmarks.external_comparison.xseries_v2_compare --spec runs.json --out v2-compare
+python -m benchmarks.external_comparison.xseries_v2_chart --compare v2-compare.json --out v2-chart.png
+python -m benchmarks.external_comparison.eval_comparator_contact --models MODELS_DIR --task phantom3_lcca \
+    --seeds 0,1,5 --model-glob "cathsim-{task}-ppo-best-s{seed}.zip" --out contact-lcca-best.json   # per target and configuration
+python -m benchmarks.external_comparison.xseries_v2_safety --spec runs.json --contact contact-*.json --out v2-safety
+```
+`make_spec.py` and the run commands for every training and curve job are in the v2 manifest.
