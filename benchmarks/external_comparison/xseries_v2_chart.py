@@ -59,6 +59,10 @@ def main(argv=None):
         ax.legend(frameon=False, fontsize=8)
         ax = axes[1][j]
         keys = [k for k in LABEL if f"{k[0]}/{k[1]}/{task}" in summ]
+        # y range from the seed values and means; an interval running past it (two seeds give a very wide
+        # t-interval) is cut at the top edge and its upper end is written beside the bar.
+        seen = [r["hours_to_target"] for r in runs if r["task"] == task and r["hours_to_target"] is not None]
+        top = 1.45 * max(seen) if seen else None
         for i, key in enumerate(keys):
             g = summ[f"{key[0]}/{key[1]}/{task}"]
             h = g["hours_to_target"]
@@ -66,6 +70,9 @@ def main(argv=None):
             if h["mean"] is not None:
                 err = None if h["lo"] is None else [[h["mean"] - h["lo"]], [h["hi"] - h["mean"]]]
                 ax.bar(i, h["mean"], color=COLOR[key], yerr=err, capsize=4)
+                if top and h["hi"] is not None and h["hi"] > top:
+                    ax.annotate(f"95% CI to {h['hi']:.1f} h\n({h['n']} seeds reached 90%)", (i, top),
+                                xytext=(-6, -22), textcoords="offset points", ha="right", va="top", fontsize=7)
                 le = "\u2264 " if any(r.get("reached_at_first_checkpoint") for r in mine
                                        if r["hours_to_target"] is not None) else ""
                 ax.annotate(f"{le}{h['mean']:.2f} h", (i, h["mean"]), xytext=(9, 3), textcoords="offset points",
@@ -78,9 +85,11 @@ def main(argv=None):
                                          f"{summ[f'{k[0]}/{k[1]}/{task}']['runs']} reached 90%" for k in keys],
                       fontsize=8)
         ax.set(title=f"{task.upper()}: hours to 90% success (mean, 95% CI)", ylabel="hours")
+        if top:
+            ax.set_ylim(0, top)
         if any(r.get("reached_at_first_checkpoint") for r in runs if r["task"] == task):
-            ax.annotate("\u25bc at or before the first checkpoint (upper bound)", (0.99, 0.98),
-                        xycoords="axes fraction", ha="right", va="top", fontsize=7)
+            ax.annotate("\u25bc at or before the first checkpoint (upper bound)", (0.01, 0.98),
+                        xycoords="axes fraction", ha="left", va="top", fontsize=7)
     fig.tight_layout()
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(a.out, dpi=160)
