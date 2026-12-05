@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "concepts": [
+    {
+      "name": "lumen",
+      "definition": "The open simulator this repository holds, and the channel an instrument moves through: a tube described around a centerline by its radius R(s, theta, t)."
+    },
+    {
+      "name": "core",
+      "definition": "The anatomy-free package lumen.core: centerline frame, lumen field, instrument, wall, contact, coupling and solver. It names no vessel, airway or organ."
+    },
+    {
+      "name": "episode",
+      "definition": "One recorded run of an environment from reset to its end, stored as a manifest with sidecar files and reproducible from its seed and actions."
+    },
+    {
+      "name": "replay",
+      "definition": "Running a recorded episode's seed and actions again and comparing the result with what was recorded. A score counts only once its replay reproduces it."
+    },
+    {
+      "name": "scorecard",
+      "definition": "The file a benchmark run hands in: per-task and overall results with the episode records and digests a replay checks them against."
+    },
+    {
+      "name": "case",
+      "definition": "One openly licensed anatomy under lumen/cases/, held as a folder with its geometry and a card that names its licence, citation and source."
+    },
+    {
+      "name": "firewall",
+      "definition": "The check that keeps the repository open: no banned code, no private patient data, and scan geometry only inside the open cases."
+    },
+    {
+      "name": "newton",
+      "definition": "The Newton physics engine the solver is built on. The unit of force is written newtons, in lower case."
+    }
+  ]
+}
