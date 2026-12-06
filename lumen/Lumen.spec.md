@@ -6,7 +6,7 @@ The simulator package: the tube-intrinsic core, the Newton solver, sensors, envi
 - scorecard: a submitted scorecard is validated and replayed with its policy before it counts
   handler: verify_replay in lumen/bench.py
   trust: submission
-- episode: an episode manifest read from disk is validated before its sidecars are opened
+- episode: an episode manifest read from disk is checked by validate, which saving and the case bundle reader call; Episode.load stays permissive for older and partial records and confines sidecar paths itself
   handler: validate in lumen/data/schema.py
   trust: episode file
 
@@ -31,7 +31,7 @@ The simulator package: the tube-intrinsic core, the Newton solver, sensors, envi
   because: the suite version fences the dynamics and tasks, so a score from another version measures a different benchmark
   refuted: dropped the suite version check in the scorecard validator -> test_validator_rejects_v2_scorecard went red (2026-12-05)
   kinds: none
-- sidecar refs are bare filenames: An episode whose sidecar ref is anything but a bare filename is refused.
+- sidecar refs are bare filenames: validate refuses an episode whose sidecar ref is anything but a bare filename.
   over: an observation ref that climbs to the parent, one inside a subfolder and one absolute
   via: test_validate_rejects_unsafe_and_inconsistent_refs
   because: a ref with a path in it makes the loader read, and the writer overwrite, files outside the episode
@@ -39,7 +39,7 @@ The simulator package: the tube-intrinsic core, the Newton solver, sensors, envi
   entrances: episode
   refuted: made the ref check a no-op -> test_validate_rejects_unsafe_and_inconsistent_refs went red (2026-12-05)
   kinds: none
-- a diverged step ends the episode finite: A step whose simulation state is not finite ends the episode with a finite observation and reward and says it diverged.
+- a diverged step ends the episode finite: A step whose simulation state is not finite ends the episode with a finite penalty and says it diverged. The test does not look at the observation the step returns, so that it is finite is not held here (defect df-d21e11a9).
   over: a step whose tip position is not a number
   via: test_diverged_step_terminates_with_finite_observation
   because: a NaN observation or reward poisons a training batch and writes invalid JSON into an episode record

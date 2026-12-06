@@ -28,3 +28,9 @@ The release checks run in CI and by hand: the open/closed firewall, the environm
   because: only a case folder has a card that says where the geometry came from and under what licence
   refuted: approved scan geometry outside lumen/cases/ -> test_patient_geometry_outside_the_cases_is_refused_even_gzipped went red (2026-12-05)
   kinds: none
+- surface files stay in the cases: A surface or image file, which carries no word of where it came from, is refused anywhere outside the open cases.
+  over: an npz, an STL, a gzipped NIfTI and an NRRD file placed under data/, beside a case's own surface
+  via: test_surface_files_outside_the_cases_are_refused
+  because: such a file could be patient-derived and nothing in it would say so
+  refuted: stopped refusing a surface or image file outside the open cases -> test_surface_files_outside_the_cases_are_refused went red (2026-12-05)
+  kinds: none
