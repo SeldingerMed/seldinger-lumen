@@ -1,0 +1,21 @@
+{
+  "name": "seldinger-lumen",
+  "language": "python",
+  "ignore": [
+    "node_modules",
+    "package.json",
+    "package-lock.json",
+    "uv.lock",
+    "lumen/scan/_rsna_runner.py"
+  ],
+  "test": "if [ -x .venv/bin/python ]; then PY=.venv/bin/python; else PY=python; fi; $PY -m pytest -q -k {filter}",
+  "testJson": "if [ -x .venv/bin/python ]; then PY=.venv/bin/python; else PY=python; fi; $PY -m pytest -q -k {filter} --junitxml={out}",
+  "testFilterForm": "pytest",
+  "lexiconSources": {
+    "paths": [
+      "README.md",
+      "ARCHITECTURE.md"
+    ]
+  },
+  "telemetry": false
+}
