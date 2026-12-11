@@ -928,18 +928,19 @@ def calibrate_stress_to_stats(
     initial_stats = dict(best_stats)
     trace = [{"iter": 0, "distance": round(best_loss, 5), "stats": dict(best_stats)}]
 
-    # Paired halo grid activates bone_contrast + motion_shift_px together even from clean init.
+    # Paired halo search keeps bone_contrast and motion_shift_px coupled so a 1-D step
+    # cannot zero only one half of the pair and silently collapse subtraction halos.
     halo_pairs: tuple[tuple[float, float], ...] = (
         (0.0, 0.0),
         (0.18, 0.8),
-        (0.32, 1.6),
+        (0.28, 1.4),
+        (0.36, 1.8),
         (0.48, 2.8),
         (0.65, 4.0),
+        (0.82, 5.2),
     )
     grids: list[tuple[str, tuple]] = [
         ("i0", (120.0, 220.0, 400.0, 750.0, 1500.0, 3000.0)),
-        ("bone_contrast", (0.0, 0.15, 0.30, 0.45, 0.65)),
-        ("motion_shift_px", (0.0, 0.8, 1.6, 2.8, 4.2)),
         ("bolus_attenuation_scale", (0.35, 0.55, 0.75, 1.0, 1.3)),
         ("scatter_frac", (0.0, 0.12, 0.25, 0.40)),
         ("psf_sigma", (0.0, 0.4, 0.8, 1.2)),

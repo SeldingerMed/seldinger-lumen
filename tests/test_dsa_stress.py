@@ -203,6 +203,35 @@ def test_calibrate_stress_to_stats_reduces_distribution_distance():
     # Paired halo search activates bone_contrast + motion_shift_px even from clean init.
     assert fitted.bone_contrast > 0.0 and fitted.motion_shift_px > 0.0
 
+    # Starting from halo-active params with a high halo_residual_energy target must keep
+    # both bone_contrast and motion_shift_px positive and yield a non-zero halo field.
+    halo_init = DSAStressParams(
+        bone_contrast=0.45,
+        motion_shift_px=2.5,
+        motion_rot_deg=0.5,
+        motion_warp_px=1.0,
+        i0=400.0,
+    )
+    high_halo_target = {
+        "vessel_cnr": 4.0,
+        "bg_noise_std": 0.04,
+        "halo_residual_energy": 0.16,
+        "dynamic_range_p05_p95": 0.45,
+    }
+    fitted_halo, _ = calibrate_stress_to_stats(
+        render_for,
+        high_halo_target,
+        vessel_mask=vessel_mask,
+        initial=halo_init,
+        max_iters=2,
+        seed=11,
+    )
+    assert fitted_halo.bone_contrast > 0.0 and fitted_halo.motion_shift_px > 0.0
+    assert fitted_halo.motion_rot_deg == halo_init.motion_rot_deg
+    assert fitted_halo.motion_warp_px == halo_init.motion_warp_px
+    halo_field = subtraction_halo_attenuation((96, 96), fitted_halo, seed=fitted_halo.seed)
+    assert float(np.abs(halo_field).max()) > 1e-3
+
 
 def test_perspective_wire_does_not_bridge_behind_source_and_scales_thickness():
     # Source at y=+240 (sdd=400, sod=240); midpoint y=+300 is behind the source (depth=-60).
