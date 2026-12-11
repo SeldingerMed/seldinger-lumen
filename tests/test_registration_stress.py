@@ -84,8 +84,23 @@ def test_stressed_render_preserves_bipolar_halos_and_degrades_cnr():
     assert float(halo_bg.std()) > 0.003
     assert meta_severe["image_stats"]["vessel_cnr"] < meta_clean["image_stats"]["vessel_cnr"]
     assert not np.array_equal(img_clean, img_severe)
-    # Bolus washout dims proximal inlet relative to distal branches.
+    # Bolus washout dims proximal inlet relative to distal branches and omits hidden branches
+    # completely from both the rendered image and territory masks.
     assert meta_wash["visibility"]["branch_contrast"]["b00"] < meta_wash["visibility"]["branch_contrast"]["b08"]
+    # Explicit bolus-only phase where proximal b00 falls strictly below visibility_threshold:
+    bolus_only = DSAStressParams(bolus_phase=0.92, bolus_width=0.22, bolus_attenuation_scale=0.6)
+    img_bo, _, masks_bo, meta_bo = reg_stress.render_stressed(
+        branches, pose, stress=bolus_only, visibility_threshold=0.25
+    )
+    assert "b00" in meta_bo["visibility"]["hidden"]
+    assert not masks_bo["inlet"].any()
+    # Pixels in the hidden inlet-only region must remain at STRESSED_BACKGROUND (no painted vessel).
+    inlet_only = masks_clean["inlet"] & ~(
+        masks_clean["west"] | masks_clean["apical"] | masks_clean["east"]
+    )
+    assert inlet_only.sum() > 200
+    expected_bg = int(round(reg_stress.STRESSED_BACKGROUND * 255.0))
+    assert np.all(np.abs(img_bo[inlet_only].astype(int) - expected_bg) <= 1)
     # Effective stress records the actual CArm SDD_MM and single-frame stride.
     assert meta_severe["effective_stress"]["perspective_sdd_mm"] == gen.SDD_MM
     assert meta_severe["effective_stress"]["frame_stride"] == 1
@@ -179,7 +194,9 @@ def test_score_registration_stress_sweep_exact_se3_visibility_and_breaking_point
     assert report["results"]["moderate"]["in_plane_error_mm"] == pytest.approx(5.0, abs=1e-9)
     assert report["results"]["moderate"]["depth_error_mm"] == pytest.approx(0.0, abs=1e-9)
     assert report["results"]["severe"]["rotation_error_deg"] == pytest.approx(10.0, abs=1e-6)
-    assert report["results"]["severe"]["depth_error_mm"] > 10.0
+    assert report["results"]["severe"]["depth_error_mm"] == pytest.approx(12.0, abs=1e-6)
+    assert report["results"]["severe"]["in_plane_error_mm"] == pytest.approx(0.0, abs=1e-6)
+    assert report["results"]["severe"]["translation_error_mm"] == pytest.approx(12.0, abs=1e-6)
     assert report["breaking_point_3d_mm"] == "severe"
     assert report["results"]["clean"]["visibility"]["f1"] == 1.0
     assert "| Stress | 3D RMS (mm) |" in report["table"]

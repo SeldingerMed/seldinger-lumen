@@ -168,15 +168,18 @@ def render_stressed(
     branch_list = list(branches)
 
     weights = branch_bolus_weights(branch_list, st)
-    branch_contrast = {
-        b["id"]: round(float(np.mean(weights[b["id"]])), 4) if len(weights[b["id"]]) else 0.0
+    raw_contrast = {
+        b["id"]: float(np.mean(weights[b["id"]])) if len(weights[b["id"]]) else 0.0
         for b in branch_list
     }
-    visible = [b["id"] for b in branch_list if branch_contrast[b["id"]] >= visibility_threshold]
-    hidden = [b["id"] for b in branch_list if branch_contrast[b["id"]] < visibility_threshold]
+    branch_contrast = {bid: round(val, 4) for bid, val in raw_contrast.items()}
+    visible = [b["id"] for b in branch_list if raw_contrast[b["id"]] >= visibility_threshold]
+    visible_set = set(visible)
+    hidden = [b["id"] for b in branch_list if b["id"] not in visible_set]
+    active_branches = [b for b in branch_list if b["id"] in visible_set]
 
     if not has_pack_stress:
-        img, overlay, masks = gen.render(branch_list, pose_arr)
+        img, overlay, masks = gen.render(active_branches, pose_arr)
         vessel_mask = np.zeros((gen.NV, gen.NU), dtype=bool)
         for m in masks.values():
             vessel_mask |= m
@@ -207,6 +210,17 @@ def render_stressed(
         cam = (pose_arr[:3, :3] @ pts.T).T + pose_arr[:3, 3]
         uv = np.array([carm.project(p) for p in cam])
         cols, rows = uv[:, 0], (big - 1) - uv[:, 1]
+        valid_uv = np.isfinite(cols) & np.isfinite(rows)
+        if valid_uv.any():
+            native_c = float(np.mean(cols[valid_uv])) / gen.SS
+            native_r = float(np.mean(rows[valid_uv])) / gen.SS
+            all_uvs.append((native_c, native_r))
+            if b["territory"] == "apical":
+                apical_uvs.append((native_c, native_r))
+        # Hidden branches contribute zero vessel attenuation and claim no territory mask,
+        # matching selective exposure semantics so visibility.json agrees with image pixels.
+        if b["id"] not in visible_set:
+            continue
         w_branch = weights[b["id"]]
         r0 = b["radius_mm"]
         ti = terr_idx[b["territory"]]
@@ -222,14 +236,6 @@ def render_stressed(
             r_mm = r0 * (1.0 - 0.4 * i / max(1, len(pts) - 2))
             r_px = max(1.0, r_mm * mag * big / gen.WIDTH_MM)
             gen._paint(attn, terr_attn[ti], x0, y0, x1, y1, r_px, mm_per_px * w_seg)
-
-        valid_uv = np.isfinite(cols) & np.isfinite(rows)
-        if valid_uv.any():
-            native_c = float(np.mean(cols[valid_uv])) / gen.SS
-            native_r = float(np.mean(rows[valid_uv])) / gen.SS
-            all_uvs.append((native_c, native_r))
-            if b["territory"] == "apical":
-                apical_uvs.append((native_c, native_r))
 
     attn_ds = attn.reshape(gen.NV, gen.SS, gen.NU, gen.SS).mean(axis=(1, 3))
     terr_ds = terr_attn.reshape(len(gen.TERRITORY_NAMES), gen.NV, gen.SS, gen.NU, gen.SS).mean(
@@ -411,7 +417,12 @@ def generate_stress_pack(
 
 
 def pose_error_metrics(pose_ref, pose_est) -> dict[str, float]:
-    """Compute exact SE(3) rotation (deg) and translation (mm) errors between two 4x4 poses."""
+    """Compute camera-frame SE(3) rotation (deg) and translation (mm) errors.
+
+    Decomposes the left-multiplied camera-frame relative transform
+    ``T_rel = T_est @ inv(T_ref)`` (so ``T_est = T_rel @ T_ref``):
+    ``R_rel = R_est @ R_ref.T`` and ``t_rel = t_est - R_rel @ t_ref``.
+    """
     r_ref_list, t_ref_list = reg_score._validate_rigid(pose_ref, "pose_ref")
     r_est_list, t_est_list = reg_score._validate_rigid(pose_est, "pose_est")
     r_ref = np.asarray(r_ref_list, dtype=float)
@@ -419,25 +430,25 @@ def pose_error_metrics(pose_ref, pose_est) -> dict[str, float]:
     t_ref = np.asarray(t_ref_list, dtype=float)
     t_est = np.asarray(t_est_list, dtype=float)
 
-    r_delta = r_ref.T @ r_est
+    r_rel = r_est @ r_ref.T
     # Numerically accurate SO(3) geodesic angle near both 0 and 180 deg via atan2(sin, cos).
     vee = np.array(
         [
-            r_delta[2, 1] - r_delta[1, 2],
-            r_delta[0, 2] - r_delta[2, 0],
-            r_delta[1, 0] - r_delta[0, 1],
+            r_rel[2, 1] - r_rel[1, 2],
+            r_rel[0, 2] - r_rel[2, 0],
+            r_rel[1, 0] - r_rel[0, 1],
         ],
         dtype=float,
     )
     sin_theta = 0.5 * float(np.linalg.norm(vee))
-    cos_theta = 0.5 * (float(np.trace(r_delta)) - 1.0)
+    cos_theta = 0.5 * (float(np.trace(r_rel)) - 1.0)
     rot_err_deg = math.degrees(math.atan2(sin_theta, cos_theta))
-    dt = t_est - t_ref
+    t_rel = t_est - r_rel @ t_ref
     return {
         "rotation_error_deg": rot_err_deg,
-        "translation_error_mm": float(np.linalg.norm(dt)),
-        "in_plane_error_mm": float(math.hypot(float(dt[0]), float(dt[1]))),
-        "depth_error_mm": float(abs(float(dt[2]))),
+        "translation_error_mm": float(np.linalg.norm(t_rel)),
+        "in_plane_error_mm": float(math.hypot(float(t_rel[0]), float(t_rel[1]))),
+        "depth_error_mm": float(abs(float(t_rel[2]))),
     }
 
 
