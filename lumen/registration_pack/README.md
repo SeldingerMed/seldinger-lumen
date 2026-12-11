@@ -124,3 +124,13 @@ The fixture passes its ambiguity check if the two projected forks have Dice ≥0
 </details>
 
 Rebuild both views with `python3 -m lumen.registration_pack.overlap rebuilt-overlap` from the checkout with NumPy installed. Use a new destination. Both frames are independent perspective renders of a procedural tree; no patient image, model weights, GPU or Newton installation is needed.
+
+## Case 4: visual-stress registration sweep
+
+Generate stressed `lumen-registration/1` cases across Lumen's physical DSA visual-stress presets (`clean`, `mild`, `moderate`, `severe`, `motion_halo`, `bolus_washout`, `low_dose`, `device_clutter`) with the same procedural 16-branch model and exact calibrated `CArm` geometry (`SDD_MM = 600`):
+
+```sh
+python3 -m lumen.registration_pack.stress stressed-pack --presets clean mild moderate severe --seed 0
+```
+
+Each generated case keeps `problem/` strictly blind (`image.png`, `geometry.json`, `problem.json`) and compatible with `python3 -I -S lumen/registration_pack/score.py`, while `answer/` stores `pose.json`, `visibility.json` (per-branch bolus contrast weights and visible/hidden split), `territories.json`, `overlay.png`, and `stress.json` (effective stressor parameters and measured image stats). Score an entire sweep of pose and optional visibility estimates with `lumen.registration_pack.stress.score_registration_stress_sweep`. All outputs are procedural, Apache-2.0, and non-clinical simulation diagnostics.

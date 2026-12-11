@@ -61,3 +61,7 @@ runs deterministic coordinate search to align `DSAStressParams` to any target di
 - `lumen.agent.stress_bench` provides `FluoroTipAgent` (a deterministic fluoroscopy-only baseline)
   and `run_visual_stress_suite`, exposed through `lumen agent run --stress`, `lumen agent board --by-stress`,
   and `lumen agent stress-eval`.
+- `lumen.registration_pack.stress` generates stressed `lumen-registration/1` cases (`generate_stress_pack`,
+  `generate_stressed_case`, `python -m lumen.registration_pack.stress`) through the calibrated pinhole
+  `CArm` with graph-propagated branch bolus visibility ground truth and scores pose and visibility
+  estimates across severities (`score_registration_case`, `score_registration_stress_sweep`).
