@@ -162,9 +162,9 @@ class DSAStressParams:
             raise ValueError("preset must be a non-empty string or None")
 
     @property
-    def is_identity(self) -> bool:
-        """True when every visual stressor is disabled (exact clean road-map mode)."""
-        return (
+    def has_visual_stress(self) -> bool:
+        """True when any spatial, bolus, clutter, perspective, or detector stressor is active."""
+        return not (
             self.bone_contrast == 0.0
             and self.motion_shift_px == 0.0
             and self.motion_rot_deg == 0.0
@@ -181,8 +181,12 @@ class DSAStressParams:
             and self.scatter_frac == 0.0
             and self.beam_hardening == 0.0
             and self.read_noise == 0.0
-            and self.frame_stride == 1
         )
+
+    @property
+    def is_identity(self) -> bool:
+        """True when every visual and temporal stressor is disabled (exact clean road-map mode)."""
+        return (not self.has_visual_stress) and self.frame_stride == 1
 
     def to_realism_params(self, *, seed: int | None = None) -> RealismParams:
         """Build the matching ``lumen.sensors.realism.RealismParams`` instance."""

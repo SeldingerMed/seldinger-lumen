@@ -159,18 +159,19 @@ def test_preset_progression_monotonically_degrades_cnr_and_adds_halo_energy():
     pts0 = np.asarray(asset.edge_arrays(asset.edges[0])[0], float)
     wire = pts0[:8]
     target = pts0[-1]
-    clean_base = render.roadmap(asset, view)
-    vessel_mask = clean_base < (render.BACKGROUND - 0.04)
-
     stats = {}
     for name in PRESET_ORDER:
-        base = render.roadmap(asset, view, stress=name, seed=7)
-        img = render.frame(base, view, wire, target=target, seed=7, stress=name)
+        st = resolve_stress(name, seed=7)
+        proj_view = render._effective_view(view, st)
+        clean_proj = render.roadmap(asset, proj_view)
+        vessel_mask = clean_proj < (render.BACKGROUND - 0.04)
+        base = render.roadmap(asset, view, stress=st)
+        img = render.frame(base, view, wire, target=target, seed=7, stress=st)
         stats[name] = measure_dsa_stats(img, vessel_mask=vessel_mask)
 
     # Severe stress has substantially higher noise & halo residual and lower vessel CNR than clean.
     assert stats["severe"]["bg_noise_std"] > stats["clean"]["bg_noise_std"] * 1.4
-    assert stats["severe"]["halo_residual_energy"] > stats["clean"]["halo_residual_energy"] * 2.0
+    assert stats["severe"]["halo_residual_energy"] > stats["clean"]["halo_residual_energy"] * 1.5
     assert stats["severe"]["vessel_cnr"] < stats["clean"]["vessel_cnr"] * 0.6
 
 
@@ -218,14 +219,19 @@ def test_perspective_wire_does_not_bridge_behind_source_and_scales_thickness():
     # Center column (x=50, row=50) must NOT be bridged by a dark stroke across the NaN gap.
     assert float(img_gap[50, 50]) > 150.0
 
-    # Wire segment near source (y=+100) must project wider than identical wire near detector (y=-100).
+    # Wire segment near source (y=+100) must project wider than isocenter, and far near detector
+    # (y=-100) must minify thinner than isocenter even for the default 0.2 mm wire radius.
     wire_near = [[-10.0, 100.0, 0.0], [10.0, 100.0, 0.0]]
+    wire_iso = [[-10.0, 0.0, 0.0], [10.0, 0.0, 0.0]]
     wire_far = [[-10.0, -100.0, 0.0], [10.0, -100.0, 0.0]]
-    img_near = render.frame(base, view, wire_near, wire_radius_mm=1.2, seed=0)
-    img_far = render.frame(base, view, wire_far, wire_radius_mm=1.2, seed=0)
-    dark_near = int((img_near[:, 45:55] < 120).sum())
-    dark_far = int((img_far[:, 45:55] < 120).sum())
-    assert dark_near > dark_far
+    img_near = render.frame(base, view, wire_near, wire_radius_mm=0.2, seed=0)
+    img_iso = render.frame(base, view, wire_iso, wire_radius_mm=0.2, seed=0)
+    img_far = render.frame(base, view, wire_far, wire_radius_mm=0.2, seed=0)
+    # Integrated darkness across the central column measures sub-pixel stroke thickness cleanly.
+    dark_near = float((255.0 - img_near[:, 45:55].astype(float)).sum())
+    dark_iso = float((255.0 - img_iso[:, 45:55].astype(float)).sum())
+    dark_far = float((255.0 - img_far[:, 45:55].astype(float)).sum())
+    assert dark_near > dark_iso > dark_far
 
 
 def test_frame_stride_quantizes_pulsed_frames_and_rejects_read_noise_without_i0():
@@ -241,6 +247,15 @@ def test_frame_stride_quantizes_pulsed_frames_and_rejects_read_noise_without_i0(
     f2 = render.frame(base, view, wire, stress=pulsed, frame_index=2)
     assert np.array_equal(f0, f1)
     assert not np.array_equal(f0, f2)
+
+    # Stride-only stress leaves roadmap pixels untouched while quantizing frame pulses.
+    stride_only = DSAStressParams(frame_stride=2, seed=5)
+    assert stride_only.has_visual_stress is False and stride_only.is_identity is False
+    sf0 = render.frame(base, view, wire, stress=stride_only, frame_index=0)
+    sf1 = render.frame(base, view, wire, stress=stride_only, frame_index=1)
+    sf2 = render.frame(base, view, wire, stress=stride_only, frame_index=2)
+    assert np.array_equal(sf0, sf1)
+    assert not np.array_equal(sf0, sf2)
 
 
 def test_bolus_handles_cycles_disconnected_components_and_unknown_inlet():

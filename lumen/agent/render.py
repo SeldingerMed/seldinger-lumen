@@ -208,7 +208,7 @@ def roadmap(
         w = None if bolus_weights is None else bolus_weights[idx]
         length += _chord_layer(eff_view, pts, radii, weights=w)
 
-    if st.is_identity:
+    if not st.has_visual_stress:
         return BACKGROUND * np.exp(-MU_CONTRAST * length)
 
     att = MU_CONTRAST * length
@@ -334,13 +334,13 @@ def frame(
     base_width = 2.0 * wire_radius_mm * eff_view.size / eff_view.field_mm
     if eff_view.sdd_mm is not None:
         mag = eff_view.magnification(pts)
-        widths = np.maximum(1.6, base_width * mag)
+        widths = max(1.6, base_width) * mag
     else:
         widths = max(1.6, base_width)
     if len(uv) >= 2:
         _stroke(img, uv, widths, WIRE_LEVEL)
 
-    if st.is_identity:
+    if not st.has_visual_stress:
         if target is not None:
             _ring(
                 img,
