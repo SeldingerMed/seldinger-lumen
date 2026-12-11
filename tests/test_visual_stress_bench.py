@@ -549,3 +549,19 @@ def test_cli_stress_eval_and_seed_preservation(tmp_path, monkeypatch, capsys):
     assert [r["stress"] for r in payload["rows"]] == ["clean", "mild"]
     assert len(list(out_dir.glob("*.json"))) == 2
 
+
+def test_clean_import_order_sensors_and_agent():
+    import subprocess
+    import sys
+
+    for stmt in (
+        "import lumen.sensors",
+        "from lumen.sensors.carm import CArm",
+        "import lumen.agent",
+        "import lumen.sensors.tip_eval",
+        "import lumen.agent.stress_bench",
+    ):
+        proc = subprocess.run([sys.executable, "-c", stmt], capture_output=True, text=True)
+        assert proc.returncode == 0, f"{stmt} failed: {proc.stderr}"
+
+

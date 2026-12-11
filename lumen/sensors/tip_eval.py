@@ -19,11 +19,10 @@ import math
 import struct
 import zlib
 from collections import deque
-from typing import Callable, Sequence
+from typing import TYPE_CHECKING, Callable, Sequence
 
 import numpy as np
 
-from lumen.agent import render
 from lumen.sensors.dsa_stress import (
     PRESET_ORDER,
     DSAStressParams,
@@ -32,6 +31,9 @@ from lumen.sensors.dsa_stress import (
     resolve_stress,
 )
 from lumen.sensors.realism import _gaussian_blur
+
+if TYPE_CHECKING:
+    from lumen.agent import render
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
@@ -339,6 +341,8 @@ def evaluate_tip_detector(
     poses = list(wire_poses)
     if not poses:
         raise ValueError("wire_poses must contain at least one frame")
+
+    from lumen.agent import render
 
     st = resolve_stress(stress, seed=seed)
     eff_view = render._effective_view(view, st)
