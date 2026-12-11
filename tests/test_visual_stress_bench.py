@@ -247,6 +247,21 @@ def test_tip_stress_sweep_measures_error_fpr_and_pulsed_lag():
     )
     assert stride2["mean_error_mm"] > stride1["mean_error_mm"] + 5.0
 
+    # A wire-absent pose immediately following a wire-present pulse under frame_stride=2
+    # displays the held wire exposure and must not inflate false_positive_rate.
+    held_neg = evaluate_tip_detector(
+        asset, view, [path[:14], None], detector, stress=DSAStressParams(frame_stride=2, seed=0)
+    )
+    assert held_neg["n_negatives"] == 0 and held_neg["false_positive_rate"] is None
+    held_then_empty = evaluate_tip_detector(
+        asset,
+        view,
+        [path[:14], None, None],
+        detector,
+        stress=DSAStressParams(frame_stride=2, seed=0),
+    )
+    assert held_then_empty["n_negatives"] == 1 and held_then_empty["false_positive_rate"] == 0.0
+
 
 def test_evaluate_external_pairs_supports_coords_masks_and_negatives():
     img_pos = np.full((64, 64), 205, dtype=np.uint8)

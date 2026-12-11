@@ -131,7 +131,13 @@ def decode_png_gray(png_bytes: bytes) -> np.ndarray:
     return out
 
 
-def _best_component_pixels(mask: np.ndarray, weights: np.ndarray, *, min_pixels: int = 3) -> list[tuple[int, int]]:
+def _best_component_pixels(
+    mask: np.ndarray,
+    weights: np.ndarray,
+    *,
+    min_pixels: int = 3,
+    min_peak: float = 0.0,
+) -> list[tuple[int, int]]:
     """Return the 8-connected component with highest integrated weight, or [] if none qualify."""
     h, w = mask.shape
     ys, xs = np.nonzero(mask)
@@ -148,10 +154,14 @@ def _best_component_pixels(mask: np.ndarray, weights: np.ndarray, *, min_pixels:
         visited[sy, sx] = True
         comp: list[tuple[int, int]] = []
         score = 0.0
+        peak = 0.0
         while q:
             r, c = q.popleft()
             comp.append((r, c))
-            score += float(weights[r, c])
+            val = float(weights[r, c])
+            score += val
+            if val > peak:
+                peak = val
             for dr in (-1, 0, 1):
                 nr = r + dr
                 if nr < 0 or nr >= h:
@@ -163,7 +173,7 @@ def _best_component_pixels(mask: np.ndarray, weights: np.ndarray, *, min_pixels:
                     if 0 <= nc < w and mask[nr, nc] and not visited[nr, nc]:
                         visited[nr, nc] = True
                         q.append((nr, nc))
-        if len(comp) >= min_pixels and score > best_score:
+        if len(comp) >= min_pixels and peak >= min_peak and score > best_score:
             best_score = score
             best_pixels = comp
     return best_pixels
@@ -222,13 +232,14 @@ def detect_wire_tip_dark(
         bg_med = float(np.median(img[valid]))
         cand = cand & (img <= min(0.36, bg_med - 0.30))
 
-    comp = _best_component_pixels(cand, np.clip(diff, 0.0, None), min_pixels=3)
+    comp = _best_component_pixels(
+        cand,
+        np.clip(diff, 0.0, None),
+        min_pixels=3,
+        min_peak=0.31 if base_roadmap is None else 0.0,
+    )
     if not comp:
         return (math.nan, math.nan, False)
-    if base_roadmap is None:
-        comp_peak = max(float(diff[r, c]) for r, c in comp)
-        if comp_peak < 0.28:
-            return (math.nan, math.nan, False)
 
     if reference_uv is not None and math.isfinite(float(reference_uv[0])) and math.isfinite(float(reference_uv[1])):
         ref_c, ref_r = float(reference_uv[0]), float(reference_uv[1])
@@ -359,6 +370,7 @@ def evaluate_tip_detector(
 
     last_pulse_idx: int | None = None
     last_img: np.ndarray | None = None
+    last_rendered_has_wire = False
 
     for idx, raw_pose in enumerate(poses):
         if raw_pose is None:
@@ -369,6 +381,7 @@ def evaluate_tip_detector(
         pulse_idx = effective_frame_index(idx, st)
         if st.frame_stride > 1 and last_img is not None and pulse_idx == last_pulse_idx:
             img = last_img
+            displayed_has_wire = last_rendered_has_wire
         else:
             img = render.frame(
                 base,
@@ -382,13 +395,19 @@ def evaluate_tip_detector(
             )
             last_pulse_idx = pulse_idx
             last_img = img
+            last_rendered_has_wire = len(nodes) >= 2
+            displayed_has_wire = last_rendered_has_wire
 
         pred_c, pred_r, pred_ok = _valid_prediction(*detector_fn(img))
 
         if len(nodes) < 2:
-            n_negatives += 1
-            if pred_ok:
-                false_positives += 1
+            # Only evaluate empty-frame false positives when the displayed exposure was
+            # rendered without a wire; do not penalize a detector for finding a wire still
+            # visible on a held pulsed-fluoroscopy exposure.
+            if not displayed_has_wire:
+                n_negatives += 1
+                if pred_ok:
+                    false_positives += 1
             continue
 
         tip_3d = nodes[-1:]
