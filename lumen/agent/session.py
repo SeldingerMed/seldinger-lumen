@@ -131,6 +131,7 @@ class Episode:
     stress: dict | None = None
     frame_size: int | None = None
     start_image_sha256: str | None = None
+    final_image_sha256: str | None = None
     digest: str = ""
 
     def to_dict(self) -> dict:
@@ -143,6 +144,8 @@ class Episode:
             out["frame_size"] = self.frame_size
         if self.start_image_sha256 is not None:
             out["start_image_sha256"] = self.start_image_sha256
+        if self.final_image_sha256 is not None:
+            out["final_image_sha256"] = self.final_image_sha256
         return out
 
 
@@ -153,7 +156,8 @@ JUDGED = ("reached", "safe", "steps", "calls", "max_overlap_mm", "peak_wall_forc
 def episode_digest(task: str, actions: list, outcome: dict, calls: list | None = None,
                    usage: dict | None = None, agent: str = "",
                    stress: dict | None = None, frame_size: int | None = None,
-                   start_image_sha256: str | None = None) -> str:
+                   start_image_sha256: str | None = None,
+                   final_image_sha256: str | None = None) -> str:
     """SHA-256 over the task, the simulator actions, the tool calls, the judged outcome, the
     usage (tokens and cost) and any active visual-stress metadata.
 
@@ -172,6 +176,8 @@ def episode_digest(task: str, actions: list, outcome: dict, calls: list | None =
         payload["frame_size"] = frame_size
     if start_image_sha256 is not None:
         payload["start_image_sha256"] = start_image_sha256
+    if final_image_sha256 is not None:
+        payload["final_image_sha256"] = final_image_sha256
     blob = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(blob.encode()).hexdigest()
 
@@ -229,6 +235,8 @@ class Session:
         self._target = np.asarray(
             next(n.position_mm for n in self.env.asset.nodes if n.id == self.env.target_node),
             float)
+        if not self._stress.is_identity:
+            self.episode.start_image_sha256 = hashlib.sha256(self.image()).hexdigest()
 
     @property
     def stress(self) -> DSAStressParams:
@@ -443,13 +451,16 @@ class Session:
             "false_claim": bool(claimed) and not reached,
         }
         self.episode.outcome = o
+        if not self._stress.is_identity and not self.episode.calls:
+            self.episode.final_image_sha256 = hashlib.sha256(self.image()).hexdigest()
         self._seal()
 
     def _seal(self):
         e = self.episode
         e.digest = episode_digest(self.task.name, e.actions, e.outcome, e.calls, e.usage,
                                   e.agent, stress=e.stress, frame_size=e.frame_size,
-                                  start_image_sha256=e.start_image_sha256)
+                                  start_image_sha256=e.start_image_sha256,
+                                  final_image_sha256=e.final_image_sha256)
 
     def record_usage(self, usage: dict):
         """Attach the run's token and cost record to the finished episode and re-seal it."""
@@ -491,6 +502,7 @@ def verify_episode(episode: dict, task: AgentTask, env=None) -> dict:
     stress_data = episode.get("stress")
     frame_size = episode.get("frame_size")
     start_hash = episode.get("start_image_sha256")
+    final_hash = episode.get("final_image_sha256")
     resolved_stress = None
     if stress_data is not None:
         try:
@@ -506,15 +518,18 @@ def verify_episode(episode: dict, task: AgentTask, env=None) -> dict:
     if episode_digest(task.name, actions, o, calls, episode.get("usage"),
                       str(episode.get("agent", "")), stress=stress_data,
                       frame_size=frame_size,
-                      start_image_sha256=start_hash) != episode.get("digest"):
+                      start_image_sha256=start_hash,
+                      final_image_sha256=final_hash) != episode.get("digest"):
         errors.append("the digest does not match the recorded agent, actions, calls, outcome, "
                       "usage and stress")
     if errors:
         return {"ok": False, "errors": errors}
 
-    if resolved_stress is not None and (calls or start_hash is not None):
+    if resolved_stress is not None:
         if frame_size is None:
             return {"ok": False, "errors": ["stressed episode is missing frame_size"]}
+        if not isinstance(start_hash, str) or not start_hash:
+            return {"ok": False, "errors": ["stressed episode is missing start_image_sha256"]}
         replay = Session(
             task,
             agent=str(episode.get("agent", "")),
@@ -523,45 +538,59 @@ def verify_episode(episode: dict, task: AgentTask, env=None) -> dict:
             seed=resolved_stress.seed,
             stress=resolved_stress,
         )
-        if start_hash is not None:
-            first = replay.start(briefing=False)
-            if hashlib.sha256(first["image_png"]).hexdigest() != start_hash:
-                errors.append("start_image_sha256 does not match replayed stressed frame")
-        ended_early_idx = None
-        for idx, c in enumerate(calls):
-            if (
-                not isinstance(c, dict)
-                or not isinstance(c.get("tool"), str)
-                or not isinstance(c.get("args"), (dict, type(None)))
-            ):
-                errors.append(f"call {idx} is malformed")
-                break
-            res = replay.call(c["tool"], c.get("args"))
-            if res["done"]:
-                if c.get("image_sha256") is not None:
-                    errors.append(f"call {idx} recorded image_sha256 after episode end")
-                ended_early_idx = idx
-                break
-            rec_hash = c.get("image_sha256")
-            if not isinstance(rec_hash, str) or not rec_hash:
-                errors.append(f"call {idx} is missing recorded image_sha256 for stressed replay")
-            elif hashlib.sha256(res["image_png"]).hexdigest() != rec_hash:
-                errors.append(f"call {idx} image_sha256 does not match replayed stressed frame")
-        if ended_early_idx is not None and ended_early_idx != len(calls) - 1:
-            errors.append("recorded calls continue after replayed episode ended")
+        if replay.episode.start_image_sha256 != start_hash:
+            errors.append("start_image_sha256 does not match replayed stressed frame")
+
+        if calls:
+            ended_early_idx = None
+            for idx, c in enumerate(calls):
+                if (
+                    not isinstance(c, dict)
+                    or not isinstance(c.get("tool"), str)
+                    or not isinstance(c.get("args"), (dict, type(None)))
+                ):
+                    errors.append(f"call {idx} is malformed")
+                    break
+                res = replay.call(c["tool"], c.get("args"))
+                if res["done"]:
+                    if c.get("image_sha256") is not None:
+                        errors.append(f"call {idx} recorded image_sha256 after episode end")
+                    ended_early_idx = idx
+                    break
+                rec_hash = c.get("image_sha256")
+                if not isinstance(rec_hash, str) or not rec_hash:
+                    errors.append(
+                        f"call {idx} is missing recorded image_sha256 for stressed replay"
+                    )
+                elif hashlib.sha256(res["image_png"]).hexdigest() != rec_hash:
+                    errors.append(f"call {idx} image_sha256 does not match replayed stressed frame")
+            if ended_early_idx is not None and ended_early_idx != len(calls) - 1:
+                errors.append("recorded calls continue after replayed episode ended")
+        else:
+            if not isinstance(final_hash, str) or not final_hash:
+                errors.append("stressed act-only episode is missing final_image_sha256")
+            for a in actions:
+                if replay.act(a):
+                    break
+
+        replay_self_ended = replay.done
+        if not replay.done:
+            replay.close(ended_by="stopped")
+        if not calls and isinstance(final_hash, str) and final_hash:
+            if replay.episode.final_image_sha256 != final_hash:
+                errors.append("final_image_sha256 does not match replayed stressed frame")
+
         rep_actions = replay.episode.actions
         if len(rep_actions) != len(actions) or not all(
             np.allclose(a, b, atol=1e-7) for a, b in zip(rep_actions, actions)
         ):
-            errors.append("replayed actions from tool calls do not match recorded actions")
+            errors.append("replayed actions do not match recorded actions")
 
+        rep_out = replay.episode.outcome
         ended = o.get("ended_by")
-        if replay.done:
-            rep_out = replay.episode.outcome
+        if replay_self_ended:
             expect = rep_out["ended_by"]
         else:
-            replay.close(ended_by="stopped")
-            rep_out = replay.episode.outcome
             expect = (
                 ended
                 if ended not in SIM_ENDINGS + ("claimed", "gave up", "out of tool calls")

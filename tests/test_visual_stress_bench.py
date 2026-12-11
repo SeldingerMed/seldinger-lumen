@@ -400,6 +400,56 @@ def test_session_stress_pulsed_hold_seed_preservation_and_verify_episode():
     res_bad = verify_episode(bad_stress, task, env=_DeterministicStraightEnv())
     assert not res_bad["ok"] and any("stress" in e for e in res_bad["errors"])
 
+    # Act-only (scripted-style) stressed episodes also replay-verify opening & closing frames.
+    s_act = Session(task, agent="scripted", size=64, env=_DeterministicStraightEnv(), stress=custom)
+    for _ in range(4):
+        if s_act.act([1.0, 0.0]):
+            break
+    ep_act = s_act.close().to_dict()
+    assert ep_act["calls"] == []
+    assert isinstance(ep_act["start_image_sha256"], str)
+    assert isinstance(ep_act["final_image_sha256"], str)
+    assert verify_episode(ep_act, task, env=_DeterministicStraightEnv())["ok"]
+
+    # Claiming stress on a clean act()-only episode (even with recomputed digest) fails.
+    s_act_clean = Session(task, agent="scripted", size=64, env=_DeterministicStraightEnv())
+    for _ in range(4):
+        if s_act_clean.act([1.0, 0.0]):
+            break
+    forged_act = s_act_clean.close().to_dict()
+    forged_act["stress"] = custom.to_dict()
+    forged_act["frame_size"] = 64
+    forged_act["digest"] = episode_digest(
+        task.name,
+        forged_act["actions"],
+        forged_act["outcome"],
+        forged_act["calls"],
+        forged_act["usage"],
+        forged_act["agent"],
+        stress=forged_act["stress"],
+        frame_size=forged_act["frame_size"],
+    )
+    res_forged_act = verify_episode(forged_act, task, env=_DeterministicStraightEnv())
+    assert not res_forged_act["ok"] and any("start_image_sha256" in e for e in res_forged_act["errors"])
+
+    # Flipping frame_stride on a real act()-only stressed episode fails final_image_sha256 replay.
+    flipped_act = json.loads(json.dumps(ep_act))
+    flipped_act["stress"]["frame_stride"] = 1
+    flipped_act["digest"] = episode_digest(
+        task.name,
+        flipped_act["actions"],
+        flipped_act["outcome"],
+        flipped_act["calls"],
+        flipped_act["usage"],
+        flipped_act["agent"],
+        stress=flipped_act["stress"],
+        frame_size=flipped_act["frame_size"],
+        start_image_sha256=flipped_act["start_image_sha256"],
+        final_image_sha256=flipped_act["final_image_sha256"],
+    )
+    res_flipped_act = verify_episode(flipped_act, task, env=_DeterministicStraightEnv())
+    assert not res_flipped_act["ok"] and any("final_image_sha256" in e for e in res_flipped_act["errors"])
+
 
 def test_fluoro_tip_agent_visual_stress_suite_board_mcp_and_cli(tmp_path, capsys):
     task = _stub_task(max_calls=25, max_steps=40)
