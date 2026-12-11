@@ -14,11 +14,13 @@ Example client entry::
 from __future__ import annotations
 
 import base64
+import inspect
 import json
 import sys
 
 from lumen.agent.session import TOOLS, Session, save_episode
 from lumen.agent.suite import SUITE, task
+from lumen.sensors.dsa_stress import DSA_STRESS_PRESETS, resolve_stress
 
 PROTOCOL_VERSION = "2025-06-18"
 SUPPORTED_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -30,19 +32,39 @@ _CONTROL = [
      "description": "Start an attempt at a task (ending any attempt in progress). Returns the "
                     "briefing, the readout and the first fluoroscopy frame.",
      "inputSchema": {"type": "object", "properties": {
-         "task": {"type": "string", "enum": [t.name for t in SUITE]}}, "required": ["task"]}},
+         "task": {"type": "string", "enum": [t.name for t in SUITE]},
+         "stress": {"type": "string", "enum": sorted(DSA_STRESS_PRESETS)}},
+         "required": ["task"]}},
 ]
+
+
+def _invoke_factory(factory, task_obj, stress):
+    sig = inspect.signature(factory)
+    params = list(sig.parameters.values())
+    if "stress" in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params):
+        return factory(task_obj, stress=stress)
+    pos = [
+        p for p in params
+        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    if len(pos) >= 2 or any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params):
+        return factory(task_obj, stress)
+    return factory(task_obj)
 
 
 class Server:
     """The MCP request handler; ``session_factory`` lets tests supply a fake environment."""
 
     def __init__(self, agent: str = "mcp client", out_dir: str | None = None,
-                 session_factory=None):
+                 session_factory=None, *, stress=None):
         self.agent = agent
         self.out_dir = out_dir
+        self.default_stress = resolve_stress(stress) if stress is not None else None
         self.session: Session | None = None
-        self._factory = session_factory or (lambda t: Session(t, agent=self.agent))
+        self._custom_factory = session_factory
+        self._factory = session_factory or (
+            lambda t, st=None: Session(t, agent=self.agent, stress=st)
+        )
 
     def tools(self) -> list[dict]:
         return _CONTROL + [{"name": t["name"], "description": t["description"],
@@ -66,12 +88,19 @@ class Server:
         if name == "start_task":
             try:
                 t = task(str(args.get("task", "")))
-            except ValueError as exc:
+                req_stress = args.get("stress")
+                eff_stress = (
+                    resolve_stress(req_stress) if req_stress is not None else self.default_stress
+                )
+            except (TypeError, ValueError) as exc:
                 return {"content": self._content(str(exc), None), "isError": True}
             if self.session is not None and not self.session.done:
                 self.session.close("replaced by a new attempt")
                 self._save()
-            self.session = self._factory(t)
+            if self._custom_factory is not None:
+                self.session = _invoke_factory(self._custom_factory, t, eff_stress)
+            else:
+                self.session = self._factory(t, eff_stress)
             first = self.session.start()
             return {"content": self._content(first["text"], first["image_png"]),
                     "isError": False}

@@ -53,4 +53,13 @@ The scripted reference (`lumen agent run --model scripted`) reads the route from
 
 ## Scores and verification
 
-`lumen agent board FOLDER` ranks agents by safe reach (target reached with the wall overlap within 0.3 mm), then mean progress (the share of the way from the start to the target the tip covered), then cost. It also reports safe reach by tier and false claims of success. Each episode file stores every simulator action and tool call, the judged outcome, the token and cost record, and a SHA-256 digest of all of them. `lumen agent verify FILE` replays the actions without the agent and recomputes every judged field: reached, safe, steps, overlap, peak wall force, progress, how the attempt ended and the agent's claim. Cost comes from the provider's bill, so replay cannot check it; the board reports it as recorded.
+`lumen agent board FOLDER` ranks agents by safe reach (target reached with the wall overlap within 0.3 mm), then mean progress (the share of the way from the start to the target the tip covered), then cost. It also reports safe reach by tier and false claims of success. Pass `--by-stress` to break rows down by `(agent, stress preset)`. Each episode file stores every simulator action and tool call, the judged outcome, any active visual-stress configuration, the token and cost record, and a SHA-256 digest of all of them. `lumen agent verify FILE` replays the actions without the agent and recomputes every judged field: reached, safe, steps, overlap, peak wall force, progress, how the attempt ended and the agent's claim. Cost comes from the provider's bill, so replay cannot check it; the board reports it as recorded.
+
+## Visual-stress evaluation
+
+Pass `--stress PRESET` (`clean`, `mild`, `moderate`, `severe`, `motion_halo`, `bolus_washout`, `low_dose`, `device_clutter`) to `lumen agent run` or `lumen agent mcp` to evaluate closed-loop navigation under physical DSA degradation (see [DSA_STRESS.md](DSA_STRESS.md)). `lumen agent stress-eval` sweeps the zero-cost pure-fluoroscopy baseline (`FluoroTipAgent`, also selectable with `--model fluoro-tip`) across presets and reports safe reach, progress, wall force, and false-claim rates by stress severity:
+
+```bash
+lumen agent stress-eval --tasks tof-right-ica --presets clean mild moderate severe --out runs/stress
+lumen agent board runs/stress --by-stress
+```

@@ -105,12 +105,12 @@ def _prune_images(messages: list, keep: int):
 
 def run_model(task: AgentTask, model: str, post, *, budget_usd: float,
               prices: Prices | None = None, keep_images: int = 2, max_tokens: int = 2048,
-              temperature: float = 0.0, env=None, seed: int = 0,
-              request_usage: bool = True) -> dict:
+              temperature: float = 0.0, env=None, seed: int | None = None,
+              stress=None, request_usage: bool = True) -> dict:
     """One attempt by ``model`` at ``task``; ``post(payload) -> response`` is the transport.
     ``request_usage`` adds OpenRouter's ``usage: {include: true}`` so it reports cost; leave it
     off for endpoints that reject unknown fields."""
-    session = Session(task, agent=model, env=env, seed=seed)
+    session = Session(task, agent=model, env=env, seed=seed, stress=stress)
     first = session.start(briefing=False)            # the briefing is the system message
     messages = [{"role": "system", "content": INSTRUCTIONS},
                 {"role": "user", "content": [{"type": "text", "text": first["text"]},

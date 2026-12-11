@@ -7,5 +7,15 @@ behind any OpenAI-compatible chat API zero-shot on the suite under a spending ca
 """
 
 from lumen.agent.session import AGENT_PROTOCOL, TOOLS, AgentTask, Episode, Session, verify_episode
+from lumen.agent.stress_bench import FluoroTipAgent, run_visual_stress_suite
 
-__all__ = ["AGENT_PROTOCOL", "TOOLS", "AgentTask", "Episode", "Session", "verify_episode"]
+__all__ = [
+    "AGENT_PROTOCOL",
+    "TOOLS",
+    "AgentTask",
+    "Episode",
+    "FluoroTipAgent",
+    "Session",
+    "run_visual_stress_suite",
+    "verify_episode",
+]

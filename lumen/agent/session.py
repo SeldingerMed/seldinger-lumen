@@ -28,6 +28,11 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from lumen.agent import render
+from lumen.sensors.dsa_stress import (
+    DSAStressParams,
+    effective_frame_index,
+    resolve_stress,
+)
 
 AGENT_PROTOCOL = "lumen-agent/3"   # 3: wall friction, re-set suite
 SAFETY_MAX_PEN = 0.3              # mm of wall overlap, as lumen.bench
@@ -123,12 +128,16 @@ class Episode:
     actions: list = field(default_factory=list)       # every simulator action, in order
     outcome: dict = field(default_factory=dict)
     usage: dict = field(default_factory=dict)
+    stress: dict | None = None
     digest: str = ""
 
     def to_dict(self) -> dict:
-        return {"task": self.task, "agent": self.agent, "protocol": self.protocol,
-                "calls": self.calls, "actions": self.actions, "outcome": self.outcome,
-                "usage": self.usage, "digest": self.digest}
+        out = {"task": self.task, "agent": self.agent, "protocol": self.protocol,
+               "calls": self.calls, "actions": self.actions, "outcome": self.outcome,
+               "usage": self.usage, "digest": self.digest}
+        if self.stress is not None:
+            out["stress"] = self.stress
+        return out
 
 
 JUDGED = ("reached", "safe", "steps", "calls", "max_overlap_mm", "peak_wall_force_n", "progress",
@@ -136,19 +145,22 @@ JUDGED = ("reached", "safe", "steps", "calls", "max_overlap_mm", "peak_wall_forc
 
 
 def episode_digest(task: str, actions: list, outcome: dict, calls: list | None = None,
-                   usage: dict | None = None, agent: str = "") -> str:
-    """SHA-256 over the task, the simulator actions, the tool calls, the judged outcome and the
-    usage (tokens and cost).
+                   usage: dict | None = None, agent: str = "",
+                   stress: dict | None = None) -> str:
+    """SHA-256 over the task, the simulator actions, the tool calls, the judged outcome, the
+    usage (tokens and cost) and any active visual-stress specification.
 
     It shows a file has not been edited since it was written; it is not a signature (anyone can
     recompute it). What makes a result trustworthy is ``verify_episode``, which replays the
     actions and recomputes every judged field. Cost is the exception: it comes from the
     provider's bill, so replay cannot check it, and the board reports it as recorded."""
     judged = {k: outcome.get(k) for k in JUDGED}
-    blob = json.dumps({"protocol": AGENT_PROTOCOL, "task": task, "agent": agent,
-                       "actions": actions,
-                       "calls": calls or [], "outcome": judged, "usage": usage or {}},
-                      sort_keys=True, separators=(",", ":"), default=str)
+    payload = {"protocol": AGENT_PROTOCOL, "task": task, "agent": agent,
+               "actions": actions,
+               "calls": calls or [], "outcome": judged, "usage": usage or {}}
+    if stress is not None:
+        payload["stress"] = stress
+    blob = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
@@ -171,12 +183,18 @@ class Session:
     """One attempt at a task through the agent tools. ``env`` may be passed for tests."""
 
     def __init__(self, task: AgentTask, agent: str = "agent", *, size: int = 384, env=None,
-                 seed: int = 0):
+                 seed: int | None = None,
+                 stress: str | DSAStressParams | dict | None = None):
         self.task = task
         self.env = env if env is not None else task.make_env()
         self.size = size
-        self.seed = seed
-        self.episode = Episode(task=task.name, agent=agent)
+        self._stress = resolve_stress(stress, seed=seed)
+        self.seed = self._stress.seed if seed is None else int(seed)
+        self.episode = Episode(
+            task=task.name,
+            agent=agent,
+            stress=None if self._stress.is_identity else self._stress.to_dict(),
+        )
         self.env.reset()
         self._info: dict = {}
         self._pen = 0.0
@@ -188,11 +206,21 @@ class Session:
         lo, hi = pts.min(0), pts.max(0)
         self._home = tuple(float(x) for x in (lo + hi) / 2.0)
         self._home_field = float(np.clip(np.max(hi - lo) * 1.25, 30.0, 400.0))
-        self.view = render.View(0.0, 0.0, self._home, self._home_field, size)
+        self.view = render.View(
+            0.0, 0.0, self._home, self._home_field, size,
+            sdd_mm=self._stress.perspective_sdd_mm,
+        )
         self._roadmaps: dict = {}
+        self._last_pulse: tuple[tuple, int] | None = None
+        self._last_png: bytes | None = None
         self._target = np.asarray(
             next(n.position_mm for n in self.env.asset.nodes if n.id == self.env.target_node),
             float)
+
+    @property
+    def stress(self) -> DSAStressParams:
+        """Resolved DSA visual-stress parameters for this session."""
+        return self._stress
 
     # -- what the agent sees ------------------------------------------------------------------
     def _base_s(self) -> float:
@@ -209,20 +237,57 @@ class Session:
             self.view.size,
             self.view.sdd_mm,
         )
+        pulse_counter = len(self.episode.calls) if self.episode.calls else int(self.env.steps)
+        pulse_idx = effective_frame_index(pulse_counter, self._stress)
+        if (
+            self._stress.frame_stride > 1
+            and self._last_png is not None
+            and self._last_pulse == (key, pulse_idx)
+        ):
+            return self._last_png
+
         if key not in self._roadmaps:
             if len(self._roadmaps) >= ROADMAP_CACHE:     # forget the oldest view
                 del self._roadmaps[next(iter(self._roadmaps))]
-            self._roadmaps[key] = render.roadmap(self.env.asset, self.view)
+            if self._stress.is_identity:
+                self._roadmaps[key] = render.roadmap(self.env.asset, self.view)
+            else:
+                inlet = getattr(self.env, "start_node", None)
+                if inlet is not None:
+                    edges = getattr(self.env.asset, "edges", ())
+                    graph_nodes = (
+                        {e.node_a for e in edges if hasattr(e, "node_a")}
+                        | {e.node_b for e in edges if hasattr(e, "node_b")}
+                    )
+                    if inlet not in graph_nodes:
+                        inlet = None
+                self._roadmaps[key] = render.roadmap(
+                    self.env.asset,
+                    self.view,
+                    stress=self._stress,
+                    inlet_node=inlet,
+                    seed=self._stress.seed,
+                )
         nodes = np.asarray(self.env.sim.body_positions(), float)
         # only the distal wire is simulated; the shaft behind it lies along the route the hand
         # feeds it on, back to the entry, and shows on fluoroscopy like the rest of the wire
         route = self.env.route_frame
         behind = np.asarray(route.points, float)[np.asarray(route.cum_s) < self._base_s()]
         nodes = np.vstack([behind, nodes])
-        seed = self.seed * 1_000_003 + len(self.episode.calls)
-        img = render.frame(self._roadmaps[key], self.view, nodes, self._target,
-                           wire_radius_mm=float(self.env.device_radius_mm), seed=seed)
-        return render.png(img)
+        if self._stress.is_identity:
+            seed = self.seed * 1_000_003 + len(self.episode.calls)
+            img = render.frame(self._roadmaps[key], self.view, nodes, self._target,
+                               wire_radius_mm=float(self.env.device_radius_mm), seed=seed)
+        else:
+            img = render.frame(self._roadmaps[key], self.view, nodes, self._target,
+                               wire_radius_mm=float(self.env.device_radius_mm),
+                               seed=self._stress.seed, stress=self._stress,
+                               frame_index=pulse_counter)
+        png_bytes = render.png(img)
+        if self._stress.frame_stride > 1:
+            self._last_pulse = (key, pulse_idx)
+            self._last_png = png_bytes
+        return png_bytes
 
     def readout(self) -> str:
         """The operator's numbers: time used, wire fed and turned, force on the wall."""
@@ -359,7 +424,7 @@ class Session:
     def _seal(self):
         e = self.episode
         e.digest = episode_digest(self.task.name, e.actions, e.outcome, e.calls, e.usage,
-                                  e.agent)
+                                  e.agent, stress=e.stress)
 
     def record_usage(self, usage: dict):
         """Attach the run's token and cost record to the finished episode and re-seal it."""
@@ -396,10 +461,16 @@ def verify_episode(episode: dict, task: AgentTask, env=None) -> dict:
     actions = episode.get("actions") or []
     calls = episode.get("calls") or []
     o = episode.get("outcome") or {}
+    stress_data = episode.get("stress")
+    if stress_data is not None:
+        try:
+            DSAStressParams.from_dict(stress_data)
+        except (TypeError, ValueError) as exc:
+            errors.append(f"stress specification is invalid: {exc}")
     if episode_digest(task.name, actions, o, calls, episode.get("usage"),
-                      str(episode.get("agent", ""))) != episode.get("digest"):
-        errors.append("the digest does not match the recorded agent, actions, calls, outcome "
-                      "and usage")
+                      str(episode.get("agent", "")), stress=stress_data) != episode.get("digest"):
+        errors.append("the digest does not match the recorded agent, actions, calls, outcome, "
+                      "usage and stress")
     if errors:
         return {"ok": False, "errors": errors}
     env = env if env is not None else task.make_env()
