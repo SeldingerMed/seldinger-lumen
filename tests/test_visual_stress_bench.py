@@ -333,17 +333,22 @@ def test_session_stress_pulsed_hold_seed_preservation_and_verify_episode():
     assert s_str.seed == 17 and s_str.stress.seed == 17
     assert s_str.view.sdd_mm == 900.0
 
-    # Pulsed frame_stride=2 holds frame 0 on call 1, updates on call 2, and resets on set_view.
+    # Pulsed frame_stride=2 renders the post-move frame on call 1 (differs from start),
+    # holds call 1's exposure on call 2, refreshes on call 3, and invalidates on set_view.
     o0 = s_str.start()
     o1 = s_str.call("move", {"advance_mm": 6.0})
-    assert o1["image_png"] == o0["image_png"]
+    assert o1["image_png"] != o0["image_png"]
     o2 = s_str.call("move", {"advance_mm": 6.0})
-    assert o2["image_png"] != o0["image_png"]
-    o3 = s_str.call("set_view", {"cra_deg": 25.0})
+    assert o2["image_png"] == o1["image_png"]
+    o3 = s_str.call("move", {"advance_mm": 6.0})
     assert o3["image_png"] != o2["image_png"]
+    o4 = s_str.call("set_view", {"cra_deg": 25.0})
+    assert o4["image_png"] != o3["image_png"]
 
     ep_str = s_str.close().to_dict()
     assert "stress" in ep_str and ep_str["stress"]["frame_stride"] == 2
+    assert ep_str["frame_size"] == 64 and isinstance(ep_str["start_image_sha256"], str)
+    assert all("image_sha256" in c for c in ep_str["calls"])
     assert verify_episode(ep_str, task, env=_DeterministicStraightEnv())["ok"]
 
     # Tampering with or stripping stress fails digest verification.
@@ -356,6 +361,28 @@ def test_session_stress_pulsed_hold_seed_preservation_and_verify_episode():
     del stripped["stress"]
     assert not verify_episode(stripped, task, env=_DeterministicStraightEnv())["ok"]
 
+    # Even with a recomputed digest, flipping frame_stride or perspective_sdd_mm is caught
+    # by stressed visual replay (frame SHA-256 mismatch).
+    for mutate_fn in (
+        lambda e: e["stress"].update(frame_stride=1),
+        lambda e: e["stress"].update(perspective_sdd_mm=None),
+    ):
+        forged_stress = json.loads(json.dumps(ep_str))
+        mutate_fn(forged_stress)
+        forged_stress["digest"] = episode_digest(
+            task.name,
+            forged_stress["actions"],
+            forged_stress["outcome"],
+            forged_stress["calls"],
+            forged_stress["usage"],
+            forged_stress["agent"],
+            stress=forged_stress["stress"],
+            frame_size=forged_stress["frame_size"],
+            start_image_sha256=forged_stress["start_image_sha256"],
+        )
+        res_forged = verify_episode(forged_stress, task, env=_DeterministicStraightEnv())
+        assert not res_forged["ok"] and any("image_sha256" in err for err in res_forged["errors"])
+
     # Invalid stress record fails validation even with a recomputed digest.
     bad_stress = json.loads(json.dumps(ep_str))
     bad_stress["stress"]["i0"] = -50.0
@@ -367,6 +394,8 @@ def test_session_stress_pulsed_hold_seed_preservation_and_verify_episode():
         bad_stress["usage"],
         bad_stress["agent"],
         stress=bad_stress["stress"],
+        frame_size=bad_stress["frame_size"],
+        start_image_sha256=bad_stress["start_image_sha256"],
     )
     res_bad = verify_episode(bad_stress, task, env=_DeterministicStraightEnv())
     assert not res_bad["ok"] and any("stress" in e for e in res_bad["errors"])
@@ -389,7 +418,9 @@ def test_fluoro_tip_agent_visual_stress_suite_board_mcp_and_cli(tmp_path, capsys
     assert "| Agent | Stress |" in report["board"]
     clean_ep = report["episodes"][0]
     assert clean_ep["outcome"]["progress"] > 0.5
-    assert verify_episode(clean_ep, task, env=_DeterministicStraightEnv())["ok"]
+    for ep in report["episodes"]:
+        res = verify_episode(ep, task, env=_DeterministicStraightEnv())
+        assert res["ok"], res["errors"]
 
     # Save episodes and verify suite.board / CLI --by-stress work end-to-end.
     for idx, ep in enumerate(report["episodes"]):
