@@ -213,11 +213,17 @@ def roadmap(
 
     att = MU_CONTRAST * length
     shape = (eff_view.size, eff_view.size)
-    att = att + subtraction_halo_attenuation(
+    halo = subtraction_halo_attenuation(
         shape, st, lao_deg=eff_view.lao, cra_deg=eff_view.cra, seed=st.seed
     )
+    if halo.any():
+        # Preserve bipolar bright/dark subtraction lobes without flat-clipping to 1.0:
+        # soft-bound negative halo attenuation inside available bright headroom.
+        headroom = float(-np.log(BACKGROUND / 0.99))
+        halo = np.where(halo < 0.0, headroom * np.tanh(halo / headroom), halo)
+    att = att + halo
     att = att + venous_blush_attenuation(shape, st.venous_overlap, seed=st.seed)
-    return np.clip(BACKGROUND * np.exp(-att), 0.01, 1.0).astype(np.float32)
+    return np.clip(BACKGROUND * np.exp(-att), 0.01, 0.995).astype(np.float32)
 
 
 def _stroke(
@@ -322,9 +328,9 @@ def frame(
     ``stress.frame_stride > 1``, the pulse index is quantized via
     ``effective_frame_index`` so intermediate pulses share the same stochastic pulse seed.
     """
-    st = resolve_stress(stress)
+    st = resolve_stress(stress, seed=seed)
     eff_view = _effective_view(view, st)
-    eff_seed = st.seed if seed is None else int(seed)
+    eff_seed = st.seed
     if frame_index is not None:
         eff_seed = eff_seed * 1_000_003 + effective_frame_index(frame_index, st)
 

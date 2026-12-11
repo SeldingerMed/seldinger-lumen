@@ -157,7 +157,7 @@ class DSAStressParams:
         object.__setattr__(
             self, "frame_stride", _check_int("frame_stride", self.frame_stride, 1, 16)
         )
-        object.__setattr__(self, "seed", _check_int("seed", self.seed, 0, 2**31 - 1))
+        object.__setattr__(self, "seed", _check_int("seed", self.seed, 0, 2**63 - 1))
         if self.preset is not None and (not isinstance(self.preset, str) or not self.preset):
             raise ValueError("preset must be a non-empty string or None")
 
@@ -325,7 +325,7 @@ def resolve_stress(
     else:
         raise TypeError(f"Unsupported stress specification: {type(stress).__name__}")
     if seed is not None:
-        validated_seed = _check_int("seed", seed, 0, 2**31 - 1)
+        validated_seed = _check_int("seed", seed, 0, 2**63 - 1)
         if validated_seed != base.seed:
             return replace(base, seed=validated_seed)
     return base

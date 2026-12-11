@@ -331,7 +331,7 @@ class Session:
             center = tuple(float(x) for x in np.asarray(self.env.sim.body_positions(), float)[-1])
         else:
             center = self._home
-        self.view = render.View(lao, cra, center, fld, self.size)
+        self.view = render.View(lao, cra, center, fld, self.size, sdd_mm=v.sdd_mm)
         return f"C-arm moved to {self.view.describe()}."
 
     def _end(self, ended_by: str, claimed: bool | None = None):

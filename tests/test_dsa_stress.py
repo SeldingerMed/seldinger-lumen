@@ -311,3 +311,103 @@ def test_measure_dsa_stats_handles_uint16_images():
     assert 0.70 < st["bg_median"] < 0.85
     assert st["dynamic_range_p05_p95"] > 0.35
 
+
+def test_bipolar_halo_preserved_without_white_clipping():
+    asset = _branching_asset()
+    view = _default_view(asset, size=160)
+    # Standard motion_halo preset shows clear bright and dark lobes around BACKGROUND.
+    rm_preset = render.roadmap(asset, view, stress="motion_halo")
+    assert rm_preset.max() > render.BACKGROUND + 0.04
+    assert rm_preset.min() < render.BACKGROUND - 0.04
+    assert rm_preset.max() < 1.0
+
+    # Extreme valid bone+motion settings still preserve bright gradients without clipping to 1.0.
+    extreme = DSAStressParams(
+        bone_contrast=1.0,
+        motion_shift_px=12.0,
+        motion_rot_deg=3.0,
+        motion_warp_px=3.0,
+    )
+    rm_ext = render.roadmap(asset, view, stress=extreme)
+    assert rm_ext.max() > render.BACKGROUND + 0.12
+    assert rm_ext.max() < 0.995
+    assert int(np.sum(rm_ext >= 0.999)) == 0
+
+
+def test_frame_seed_reseeds_clutter_and_perspective_wire_minifies():
+    # Clutter responds to the seed kwarg passed to render.frame.
+    view_ortho = render.View(0.0, 0.0, (0.0, 0.0, 0.0), 80.0, size=128)
+    base = np.full((128, 128), render.BACKGROUND, dtype=np.float32)
+    f_a = render.frame(base, view_ortho, np.zeros((0, 3)), stress="device_clutter", seed=3)
+    f_b = render.frame(base, view_ortho, np.zeros((0, 3)), stress="device_clutter", seed=9)
+    mask_a = f_a < 140
+    mask_b = f_b < 140
+    assert mask_a.sum() > 50 and mask_b.sum() > 50
+    assert not np.array_equal(mask_a, mask_b)
+
+    # Default 0.2 mm wire minifies when farther from X-ray source than isocenter.
+    # For AP (lao=0, cra=0), view_direction is (0, -1, 0), so y = -240 is farther from source
+    # than isocenter (y = 0) and y = +180 is closer to source.
+    view_persp = render.View(0.0, 0.0, (0.0, 0.0, 0.0), 60.0, size=160, sdd_mm=800.0)
+    base_p = np.full((160, 160), render.BACKGROUND, dtype=np.float32)
+    wire_iso = np.array([[0.0, 0.0, -15.0], [0.0, 0.0, 15.0]])
+    wire_far = np.array([[0.0, -240.0, -15.0], [0.0, -240.0, 15.0]])
+    wire_near = np.array([[0.0, 180.0, -15.0], [0.0, 180.0, 15.0]])
+
+    def _mean_row_darkness(pts):
+        f = render.frame(base_p, view_persp, pts, wire_radius_mm=0.2, seed=0)
+        # Measure effective wire cross-section integral across the horizontal midline.
+        mid = f[75:85, :].astype(float) / 255.0
+        return float(np.clip(render.BACKGROUND - mid, 0.0, 1.0).sum(axis=1).mean())
+
+    w_far = _mean_row_darkness(wire_far)
+    w_iso = _mean_row_darkness(wire_iso)
+    w_near = _mean_row_darkness(wire_near)
+    assert w_far < w_iso < w_near
+
+
+def test_session_set_view_preserves_perspective_sdd_mm():
+    from lumen.agent.session import AgentTask, Session
+
+    class _Sim:
+        def body_positions(self):
+            return np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 10.0]])
+
+    class _Route:
+        points = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 40.0]])
+        cum_s = np.array([0.0, 40.0])
+
+        def project(self, _pt):
+            return type("Proj", (), {"s": 0.0})()
+
+    class _Node:
+        def __init__(self, nid, pos):
+            self.id = nid
+            self.position_mm = np.asarray(pos, float)
+
+    class _Asset:
+        nodes = [_Node("target", [0.0, 0.0, 40.0])]
+        edges = []
+
+    class _FakeEnv:
+        sim = _Sim()
+        route_frame = _Route()
+        asset = _Asset()
+        target_node = "target"
+        device_radius_mm = 0.2
+        steps = 0
+        L = 40.0
+        _tip_best = 0.0
+
+        def reset(self):
+            return None, {}
+
+    task = AgentTask("stub", "stub", "target", "easy")
+    session = Session(task, agent="test", size=64, env=_FakeEnv())
+    session.view = render.View(0.0, 0.0, session.view.center, session.view.field_mm, 64, sdd_mm=1000.0)
+    session.call("set_view", {"lao_deg": 25.0, "cra_deg": 10.0, "field_mm": 30.0})
+    assert session.view.sdd_mm == 1000.0
+    assert session.view.lao == 25.0
+    assert session.view.cra == 10.0
+
+
