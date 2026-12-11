@@ -17,6 +17,7 @@ import json
 from pathlib import Path
 
 from lumen.agent.session import AGENT_PROTOCOL, AgentTask, Session, verify_episode
+from lumen.sensors.dsa_stress import PRESET_ORDER
 
 SUITE = (
     # easy: the scripted operator reaches these in under 70 steps
@@ -50,12 +51,22 @@ def task(name: str) -> AgentTask:
     raise ValueError(f"no task called {name!r}; tasks are {[t.name for t in SUITE]}")
 
 
-def run_scripted(t: AgentTask, env=None) -> dict:
+def episode_stress_label(episode: dict) -> str:
+    """Canonical stress label for an episode (``clean`` when no visual stress is recorded)."""
+    st = episode.get("stress")
+    if not isinstance(st, dict):
+        return "clean"
+    preset = st.get("preset")
+    return str(preset) if isinstance(preset, str) and preset else "custom"
+
+
+def run_scripted(t: AgentTask, env=None, *, stress=None, seed: int | None = None) -> dict:
     """The scripted reference operator (``lumen.viewer.record.FollowPolicy``) on one task. It
     reads the route from the simulator, so it is privileged; its score is a reference line."""
     from lumen.viewer.record import FollowPolicy
 
-    session = Session(t, agent="scripted reference (privileged)", env=env)
+    session = Session(t, agent="scripted reference (privileged)", env=env, seed=seed,
+                      stress=stress)
     policy = FollowPolicy()
     policy.reset()
     while not session.act(policy(session.info)):
@@ -63,22 +74,28 @@ def run_scripted(t: AgentTask, env=None) -> dict:
     return session.close().to_dict()
 
 
-def score(episodes: list[dict]) -> list[dict]:
-    """One row per agent: reach and safety rates, progress, false claims, cost."""
+def score(episodes: list[dict], *, by_stress: bool = False) -> list[dict]:
+    """One row per agent (or per ``(agent, stress)`` when ``by_stress=True``)."""
     rows = {}
     for ep in episodes:
         try:                             # a malformed file is skipped, not fatal to the board
             o, u = ep["outcome"], ep.get("usage") or {}
             vals = (bool(o.get("reached")), bool(o.get("safe")), float(o.get("progress", 0.0)),
                     bool(o.get("claimed")), bool(o.get("false_claim")), int(o.get("calls", 0)),
-                    float(u.get("cost_usd", 0.0)), str(ep["agent"]), ep["task"])
+                    float(u.get("cost_usd", 0.0)), float(o.get("peak_wall_force_n") or 0.0),
+                    str(ep["agent"]), ep["task"])
         except (KeyError, TypeError, ValueError, AttributeError):
             continue
-        reached, safe, progress, claimed, false_claim, calls, cost, agent, task_name = vals
-        r = rows.setdefault(agent, {"agent": agent, "attempts": 0, "reached": 0, "safe": 0,
-                                    "progress": 0.0, "claims": 0, "false_claims": 0,
-                                    "cost_usd": 0.0, "calls": 0,
-                                    "by_tier": {t: [0, 0] for t in TIERS}})
+        reached, safe, progress, claimed, false_claim, calls, cost, peak_n, agent, task_name = vals
+        stress_name = episode_stress_label(ep) if by_stress else None
+        key = (agent, stress_name) if by_stress else agent
+        default_row = {"agent": agent, "attempts": 0, "reached": 0, "safe": 0,
+                       "progress": 0.0, "claims": 0, "false_claims": 0,
+                       "cost_usd": 0.0, "calls": 0, "_peak_n": 0.0,
+                       "by_tier": {t: [0, 0] for t in TIERS}}
+        if by_stress:
+            default_row["stress"] = stress_name
+        r = rows.setdefault(key, default_row)
         r["attempts"] += 1
         r["reached"] += reached
         r["safe"] += safe
@@ -87,6 +104,7 @@ def score(episodes: list[dict]) -> list[dict]:
         r["false_claims"] += false_claim
         r["calls"] += calls
         r["cost_usd"] += cost
+        r["_peak_n"] += peak_n
         tier = next((t.tier for t in SUITE if t.name == task_name), None)
         if tier:
             r["by_tier"][tier][0] += safe
@@ -99,8 +117,21 @@ def score(episodes: list[dict]) -> list[dict]:
         r["mean_progress"] = round(r["progress"] / n, 3)
         r["false_claim_rate"] = round(r["false_claims"] / r["claims"], 3) if r["claims"] else None
         r["cost_usd"] = round(r["cost_usd"], 4)
+        if by_stress:
+            r["mean_peak_wall_force_n"] = round(r["_peak_n"] / n, 5)
         del r["progress"]
+        del r["_peak_n"]
         out.append(r)
+    if by_stress:
+        rank = {name: i for i, name in enumerate(PRESET_ORDER)}
+        return sorted(
+            out,
+            key=lambda r: (
+                r["agent"],
+                rank.get(r["stress"], len(PRESET_ORDER)),
+                r["stress"],
+            ),
+        )
     return sorted(out, key=lambda r: (-r["safe_success_rate"], -r["mean_progress"],
                                       r["cost_usd"]))
 
@@ -118,18 +149,29 @@ def load_episodes(folder: str | Path) -> list[dict]:
     return eps
 
 
-def board(rows: list[dict]) -> str:
+def board(rows: list[dict], *, by_stress: bool | None = None) -> str:
     """The leaderboard as a Markdown table."""
-    head = ("| Agent | Safe reach | Reach | Progress | Easy | Medium | Hard | Open "
-            "| False claims | Cost (USD) |\n|---|---|---|---|---|---|---|---|---|---|")
+    show_stress = by_stress if by_stress is not None else any("stress" in r for r in rows)
+    if show_stress:
+        head = ("| Agent | Stress | Safe reach | Reach | Progress | Easy | Medium | Hard | Open "
+                "| False claims | Cost (USD) |\n|---|---|---|---|---|---|---|---|---|---|---|")
+    else:
+        head = ("| Agent | Safe reach | Reach | Progress | Easy | Medium | Hard | Open "
+                "| False claims | Cost (USD) |\n|---|---|---|---|---|---|---|---|---|---|")
     lines = [head]
     for r in rows:
         tiers = " | ".join(f"{a}/{b}" if b else "-" for a, b in
                            (r["by_tier"][t] for t in TIERS))
         fc = "-" if r["false_claim_rate"] is None else f"{r['false_claims']}/{r['claims']}"
-        lines.append(f"| {r['agent']} | {r['safe']}/{r['attempts']} | {r['reached']}/"
-                     f"{r['attempts']} | {r['mean_progress']:.2f} | {tiers} | {fc} | "
-                     f"{r['cost_usd']:.2f} |")
+        if show_stress:
+            st_col = r.get("stress", "clean")
+            lines.append(f"| {r['agent']} | {st_col} | {r['safe']}/{r['attempts']} | {r['reached']}/"
+                         f"{r['attempts']} | {r['mean_progress']:.2f} | {tiers} | {fc} | "
+                         f"{r['cost_usd']:.2f} |")
+        else:
+            lines.append(f"| {r['agent']} | {r['safe']}/{r['attempts']} | {r['reached']}/"
+                         f"{r['attempts']} | {r['mean_progress']:.2f} | {tiers} | {fc} | "
+                         f"{r['cost_usd']:.2f} |")
     return "\n".join(lines)
 
 
@@ -138,5 +180,5 @@ def verify(ep: dict, env=None) -> dict:
     return verify_episode(ep, task(ep["task"]), env=env)
 
 
-__all__ = ["SUITE", "TIERS", "board", "load_episodes", "run_scripted", "score", "task",
-           "verify"]
+__all__ = ["SUITE", "TIERS", "board", "episode_stress_label", "load_episodes", "run_scripted",
+           "score", "task", "verify"]

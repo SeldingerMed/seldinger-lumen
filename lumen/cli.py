@@ -72,15 +72,18 @@ def main(argv=None) -> None:
 
 def agent_main(argv=None, prog=None) -> None:
     from lumen.agent import suite
+    from lumen.sensors.dsa_stress import DSA_STRESS_PRESETS, PRESET_ORDER
 
+    stress_choices = sorted(DSA_STRESS_PRESETS)
     parser = argparse.ArgumentParser(
         prog=prog, description="Agents drive the wire through tools and watch it on "
                                "fluoroscopy; the simulator judges the result.")
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("tasks", help="List the benchmark tasks.")
-    run = sub.add_parser("run", help="Run a model (or the scripted reference) on the tasks.")
+    run = sub.add_parser("run", help="Run a model (or scripted / fluoro-tip baseline) on the tasks.")
     run.add_argument("--model", required=True,
-                     help="Model id at the endpoint, e.g. anthropic/claude-opus-5.5, or "
+                     help="Model id at the endpoint, e.g. anthropic/claude-opus-5.5, "
+                          "'fluoro-tip' for the pure-fluoroscopy baseline, or "
                           "'scripted' for the privileged scripted reference.")
     run.add_argument("--budget-usd", type=float,
                      help="Hard spending cap for the whole run (required for models).")
@@ -91,23 +94,41 @@ def agent_main(argv=None, prog=None) -> None:
     run.add_argument("--price", nargs=2, type=float, metavar=("PROMPT", "COMPLETION"),
                      help="USD per million tokens, for endpoints that do not report cost.")
     run.add_argument("--tasks", nargs="+", help="Task names (default: the whole suite).")
+    run.add_argument("--stress", choices=stress_choices, default=None,
+                     help="Optional DSA visual-stress preset applied to fluoroscopy frames.")
     run.add_argument("--keep-images", type=int, default=2)
     run.add_argument("--out", required=True, help="Folder for the episode files.")
     mcp = sub.add_parser("mcp", help="Serve Lumen to an MCP client over stdio.")
     mcp.add_argument("--out", help="Save each finished attempt here.")
     mcp.add_argument("--agent", default="mcp client", help="Name recorded on episodes.")
+    mcp.add_argument("--stress", choices=stress_choices, default=None,
+                     help="Default DSA visual-stress preset for sessions started via MCP.")
     ver = sub.add_parser("verify", help="Replay saved episodes without their agent.")
     ver.add_argument("episodes", nargs="+")
     brd = sub.add_parser("board", help="Score a folder of episodes.")
     brd.add_argument("folder")
+    brd.add_argument("--by-stress", action="store_true",
+                     help="Break down rows by (agent, stress preset).")
     brd.add_argument("--json", action="store_true")
+    seval = sub.add_parser("stress-eval",
+                           help="Run the closed-loop fluoroscopy baseline across DSA stress presets.")
+    seval.add_argument("--tasks", nargs="+",
+                       help="Task names (default: easy tier tasks).")
+    seval.add_argument("--presets", nargs="+", choices=stress_choices,
+                       default=list(PRESET_ORDER),
+                       help="DSA visual-stress presets to sweep.")
+    seval.add_argument("--out", default=None,
+                       help="Optional folder to save episode JSON files.")
+    seval.add_argument("--seed", type=int, default=0)
+    seval.add_argument("--size", type=int, default=384)
+    seval.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
     if args.action == "tasks":
         for t in suite.SUITE:
             print(f"{t.name:22s} {t.tier:7s} {t.target} ({t.case})")
     elif args.action == "run":
-        from lumen.agent.session import save_episode
+        from lumen.agent.session import Session, save_episode
 
         try:
             tasks = [suite.task(n) for n in args.tasks] if args.tasks else list(suite.SUITE)
@@ -116,7 +137,18 @@ def agent_main(argv=None, prog=None) -> None:
         os.makedirs(args.out, exist_ok=True)
         if args.model == "scripted":
             for t in tasks:
-                ep = suite.run_scripted(t)
+                ep = suite.run_scripted(t, stress=args.stress)
+                save_episode(ep, args.out)
+                print(f"{t.name}: {ep['outcome']['ended_by']}, progress "
+                      f"{ep['outcome']['progress']:.2f}")
+            return
+        if args.model == "fluoro-tip":
+            from lumen.agent.stress_bench import FluoroTipAgent
+
+            agent = FluoroTipAgent()
+            for t in tasks:
+                session = Session(t, agent=agent.name, stress=args.stress)
+                ep = agent.run_episode(session)
                 save_episode(ep, args.out)
                 print(f"{t.name}: {ep['outcome']['ended_by']}, progress "
                       f"{ep['outcome']['progress']:.2f}")
@@ -135,7 +167,7 @@ def agent_main(argv=None, prog=None) -> None:
         base = args.base_url or OPENROUTER
         post = http_transport(base, key)
         eps = run_suite(tasks, args.model, post, budget_usd=args.budget_usd, out_dir=args.out,
-                        prices=prices, keep_images=args.keep_images,
+                        prices=prices, keep_images=args.keep_images, stress=args.stress,
                         request_usage="openrouter.ai" in base)
         for ep in eps:
             o = ep["outcome"]
@@ -146,7 +178,7 @@ def agent_main(argv=None, prog=None) -> None:
     elif args.action == "mcp":
         from lumen.agent.mcp import Server, serve
 
-        serve(Server(agent=args.agent, out_dir=args.out))
+        serve(Server(agent=args.agent, out_dir=args.out, stress=args.stress))
     elif args.action == "verify":
         bad = 0
         for path in args.episodes:
@@ -160,9 +192,42 @@ def agent_main(argv=None, prog=None) -> None:
             print(f"{path}: {'verified' if res['ok'] else 'FAILED ' + '; '.join(res['errors'])}")
         if bad:
             raise SystemExit(1)
+    elif args.action == "stress-eval":
+        from lumen.agent.session import save_episode
+        from lumen.agent.stress_bench import FluoroTipAgent, run_visual_stress_suite
+
+        if args.size < 32:
+            parser.error("--size must be at least 32")
+        if args.seed < 0:
+            parser.error("--seed must be non-negative")
+        try:
+            tasks = (
+                [suite.task(n) for n in args.tasks]
+                if args.tasks
+                else [t for t in suite.SUITE if t.tier == "easy"]
+            )
+        except ValueError as exc:
+            parser.error(str(exc))
+        agent = FluoroTipAgent()
+        report = run_visual_stress_suite(
+            tasks,
+            agent.run_episode,
+            agent_name=agent.name,
+            presets=args.presets,
+            seed=args.seed,
+            size=args.size,
+        )
+        if args.out is not None:
+            os.makedirs(args.out, exist_ok=True)
+            for ep in report["episodes"]:
+                save_episode(ep, args.out)
+        if args.json:
+            print(json.dumps({"presets": report["presets"], "rows": report["rows"]}, indent=2))
+        else:
+            print(report["board"])
     else:
-        rows = suite.score(suite.load_episodes(args.folder))
-        print(json.dumps(rows, indent=2) if args.json else suite.board(rows))
+        rows = suite.score(suite.load_episodes(args.folder), by_stress=args.by_stress)
+        print(json.dumps(rows, indent=2) if args.json else suite.board(rows, by_stress=args.by_stress))
 
 
 def wires_main(argv=None, prog=None) -> None:

@@ -49,3 +49,15 @@ gray = render.frame(base, view, wire_nodes, target=target, seed=0, stress="moder
 user-supplied real DIAS/CathAction frames. `calibrate_stress_to_stats(render_fn, target_stats)`
 runs deterministic coordinate search to align `DSAStressParams` to any target distribution
 (including scalar reference targets in `REFERENCE_DISTRIBUTIONS`).
+
+## Tip localization and closed-loop stress benchmarking
+
+- `lumen.sensors.tip_eval` evaluates 2-D guidewire tip detectors (`detect_wire_tip_dark`,
+  `evaluate_tip_detector`, `tip_stress_sweep`, `evaluate_external_pairs`) across presets with
+  perspective magnification scaling, pulsed-fluoroscopy lag (`frame_stride`), recall, false-positive
+  rate, and 2 mm / 5 mm failure rates.
+- `lumen.agent.Session(..., stress=...)` applies the stressor seam (including pulsed-fluoro frame
+  holding and replay-verified episode stress metadata) during closed-loop navigation.
+- `lumen.agent.stress_bench` provides `FluoroTipAgent` (a deterministic fluoroscopy-only baseline)
+  and `run_visual_stress_suite`, exposed through `lumen agent run --stress`, `lumen agent board --by-stress`,
+  and `lumen agent stress-eval`.

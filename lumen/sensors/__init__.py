@@ -24,6 +24,8 @@ from lumen.sensors.perception import detect_device_tip, device_centroid
 from lumen.sensors.preview import write_avi, write_png
 from lumen.sensors.realism import RealismParams, degrade
 from lumen.sensors.registration import apply_se3, register
+from lumen.sensors.tip_eval import (decode_png_gray, detect_wire_tip_dark, evaluate_external_pairs,
+                                    evaluate_tip_detector, tip_stress_sweep)
 
 __all__ = ["FluoroSensor", "CArm",
            "register", "apply_se3",                      # L1.1 registration
@@ -38,4 +40,6 @@ __all__ = ["FluoroSensor", "CArm",
            "DSAStressParams", "DSA_STRESS_PRESETS", "PRESET_ORDER",
            "REFERENCE_DISTRIBUTIONS", "resolve_stress", "effective_frame_index",
            "measure_dsa_stats", "distribution_distance", "calibrate_stress_to_stats",
+           "decode_png_gray", "detect_wire_tip_dark", "evaluate_tip_detector",
+           "tip_stress_sweep", "evaluate_external_pairs",
            "write_png", "write_avi"]                      # preview exporters

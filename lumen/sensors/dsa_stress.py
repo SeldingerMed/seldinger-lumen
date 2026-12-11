@@ -164,23 +164,29 @@ class DSAStressParams:
     @property
     def has_visual_stress(self) -> bool:
         """True when any spatial, bolus, clutter, perspective, or detector stressor is active."""
-        return not (
-            self.bone_contrast == 0.0
-            and self.motion_shift_px == 0.0
-            and self.motion_rot_deg == 0.0
-            and self.motion_warp_px == 0.0
-            and self.bolus_phase is None
-            and self.bolus_attenuation_scale == 1.0
-            and self.venous_overlap == 0.0
-            and self.clutter_count == 0
-            and self.clutter_opacity == 0.0
-            and self.coil_mass_radius_px == 0.0
-            and self.perspective_sdd_mm is None
-            and self.i0 is None
-            and self.psf_sigma == 0.0
-            and self.scatter_frac == 0.0
-            and self.beam_hardening == 0.0
-            and self.read_noise == 0.0
+        halo_active = self.bone_contrast > 0.0 and (
+            self.motion_shift_px > 0.0
+            or self.motion_rot_deg > 0.0
+            or self.motion_warp_px > 0.0
+        )
+        clutter_active = (
+            self.clutter_count > 0 and self.clutter_opacity > 0.0
+        ) or self.coil_mass_radius_px > 0.0
+        bolus_active = self.bolus_phase is not None or self.bolus_attenuation_scale != 1.0
+        detector_active = (
+            self.i0 is not None
+            or self.psf_sigma > 0.0
+            or self.scatter_frac > 0.0
+            or self.beam_hardening > 0.0
+            or self.read_noise > 0.0
+        )
+        return (
+            halo_active
+            or clutter_active
+            or bolus_active
+            or self.venous_overlap > 0.0
+            or self.perspective_sdd_mm is not None
+            or detector_active
         )
 
     @property
@@ -835,7 +841,19 @@ def measure_dsa_stats(
         - img[1:-1, :-2]
         - img[1:-1, 2:]
     ) / math.sqrt(20.0)
-    lap_bg = lap[bg_mask[1:-1, 1:-1]]
+    # Require the full 4-neighbor Laplacian stencil to lie inside background so vessel
+    # boundaries do not inflate bg_noise_std; fall back only on tiny masks.
+    bg_stencil = (
+        bg_mask[1:-1, 1:-1]
+        & bg_mask[:-2, 1:-1]
+        & bg_mask[2:, 1:-1]
+        & bg_mask[1:-1, :-2]
+        & bg_mask[1:-1, 2:]
+    )
+    if int(bg_stencil.sum()) >= 16:
+        lap_bg = lap[bg_stencil]
+    else:
+        lap_bg = lap[bg_mask[1:-1, 1:-1]]
     if lap_bg.size == 0:
         lap_bg = lap.ravel()
     mad = float(np.median(np.abs(lap_bg - np.median(lap_bg))))
@@ -879,6 +897,7 @@ _DEFAULT_DIST_SCALES = {
     "bg_noise_std": 0.02,
     "halo_residual_energy": 0.05,
     "dynamic_range_p05_p95": 0.20,
+    "wire_contrast_drop": 0.25,
 }
 
 
@@ -904,6 +923,7 @@ def calibrate_stress_to_stats(
     target_stats: dict[str, float],
     *,
     vessel_mask: np.ndarray | None = None,
+    wire_mask: np.ndarray | None = None,
     initial: DSAStressParams | None = None,
     max_iters: int = 3,
     seed: int = 0,
@@ -920,7 +940,7 @@ def calibrate_stress_to_stats(
 
     def _eval(p: DSAStressParams) -> tuple[float, dict[str, float]]:
         img = render_fn(p)
-        st = measure_dsa_stats(img, vessel_mask=vessel_mask)
+        st = measure_dsa_stats(img, vessel_mask=vessel_mask, wire_mask=wire_mask)
         return distribution_distance(st, target_stats), st
 
     best_loss, best_stats = _eval(current)
@@ -939,8 +959,13 @@ def calibrate_stress_to_stats(
         (0.65, 4.0),
         (0.82, 5.2),
     )
+    i0_grid: tuple[float | None, ...] = (
+        (None, 120.0, 220.0, 400.0, 750.0, 1500.0, 3000.0)
+        if current.read_noise == 0.0
+        else (120.0, 220.0, 400.0, 750.0, 1500.0, 3000.0)
+    )
     grids: list[tuple[str, tuple]] = [
-        ("i0", (120.0, 220.0, 400.0, 750.0, 1500.0, 3000.0)),
+        ("i0", i0_grid),
         ("bolus_attenuation_scale", (0.35, 0.55, 0.75, 1.0, 1.3)),
         ("scatter_frac", (0.0, 0.12, 0.25, 0.40)),
         ("psf_sigma", (0.0, 0.4, 0.8, 1.2)),
