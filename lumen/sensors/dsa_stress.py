@@ -659,8 +659,8 @@ def clutter_attenuation(
     att = np.zeros(shape, dtype=np.float32)
     h, w = shape
     s = params.seed if seed is None else int(seed)
-    angle_key = int(round(lao_deg * 10)) * 997 + int(round(cra_deg * 10)) * 31
-    rng = np.random.default_rng((s * 65537 + abs(angle_key)) % (2**31 - 1))
+    angle_key = int(round(lao_deg * 10)) * 10007 + int(round(cra_deg * 10))
+    rng = np.random.default_rng((s * 65537 + angle_key) % (2**31 - 1))
 
     if params.clutter_count > 0 and params.clutter_opacity > 0.0:
         for idx in range(params.clutter_count):

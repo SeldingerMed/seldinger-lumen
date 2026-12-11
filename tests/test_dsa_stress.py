@@ -364,7 +364,7 @@ def test_bipolar_halo_preserved_without_white_clipping():
 
 
 def test_frame_seed_reseeds_clutter_and_perspective_wire_minifies():
-    # Clutter responds to the seed kwarg passed to render.frame.
+    # Clutter responds to the seed kwarg passed to render.frame and distinguishes mirrored C-arm angles.
     view_ortho = render.View(0.0, 0.0, (0.0, 0.0, 0.0), 80.0, size=128)
     base = np.full((128, 128), render.BACKGROUND, dtype=np.float32)
     f_a = render.frame(base, view_ortho, np.zeros((0, 3)), stress="device_clutter", seed=3)
@@ -373,6 +373,13 @@ def test_frame_seed_reseeds_clutter_and_perspective_wire_minifies():
     mask_b = f_b < 140
     assert mask_a.sum() > 50 and mask_b.sum() > 50
     assert not np.array_equal(mask_a, mask_b)
+
+    clut = DSA_STRESS_PRESETS["device_clutter"]
+    c_pos = clutter_attenuation((96, 96), clut, lao_deg=20.0, cra_deg=10.0, seed=5)
+    c_neg = clutter_attenuation((96, 96), clut, lao_deg=-20.0, cra_deg=-10.0, seed=5)
+    c_flip = clutter_attenuation((96, 96), clut, lao_deg=-20.0, cra_deg=10.0, seed=5)
+    assert not np.allclose(c_pos, c_neg)
+    assert not np.allclose(c_pos, c_flip)
 
     # Default 0.2 mm wire minifies when farther from X-ray source than isocenter.
     # For AP (lao=0, cra=0), view_direction is (0, -1, 0), so y = -240 is farther from source
