@@ -199,3 +199,100 @@ def test_calibrate_stress_to_stats_reduces_distribution_distance():
     assert report["final_distance"] < report["initial_distance"]
     assert fitted.preset == "calibrated"
     assert np.isfinite(distribution_distance(report["final_stats"], target))
+    # Paired halo search activates bone_contrast + motion_shift_px even from clean init.
+    assert fitted.bone_contrast > 0.0 and fitted.motion_shift_px > 0.0
+
+
+def test_perspective_wire_does_not_bridge_behind_source_and_scales_thickness():
+    # Source at y=+240 (sdd=400, sod=240); midpoint y=+300 is behind the source (depth=-60).
+    view = render.View(0.0, 0.0, (0.0, 0.0, 0.0), 100.0, size=100, sdd_mm=400.0)
+    base = np.full((100, 100), render.BACKGROUND, dtype=np.float32)
+    wire_gap = [
+        [-30.0, 0.0, 0.0],
+        [-20.0, 0.0, 0.0],
+        [0.0, 300.0, 0.0],  # behind source -> NaN
+        [20.0, 0.0, 0.0],
+        [30.0, 0.0, 0.0],
+    ]
+    img_gap = render.frame(base, view, wire_gap, wire_radius_mm=0.5, seed=0)
+    # Center column (x=50, row=50) must NOT be bridged by a dark stroke across the NaN gap.
+    assert float(img_gap[50, 50]) > 150.0
+
+    # Wire segment near source (y=+100) must project wider than identical wire near detector (y=-100).
+    wire_near = [[-10.0, 100.0, 0.0], [10.0, 100.0, 0.0]]
+    wire_far = [[-10.0, -100.0, 0.0], [10.0, -100.0, 0.0]]
+    img_near = render.frame(base, view, wire_near, wire_radius_mm=1.2, seed=0)
+    img_far = render.frame(base, view, wire_far, wire_radius_mm=1.2, seed=0)
+    dark_near = int((img_near[:, 45:55] < 120).sum())
+    dark_far = int((img_far[:, 45:55] < 120).sum())
+    assert dark_near > dark_far
+
+
+def test_frame_stride_quantizes_pulsed_frames_and_rejects_read_noise_without_i0():
+    with pytest.raises(ValueError, match="read_noise requires"):
+        DSAStressParams(read_noise=5.0, i0=None)
+
+    base = np.full((64, 64), render.BACKGROUND, dtype=np.float32)
+    view = render.View(0.0, 0.0, (0.0, 0.0, 0.0), 80.0, size=64)
+    wire = [[-15.0, 0.0, 0.0], [15.0, 0.0, 0.0]]
+    pulsed = DSAStressParams(i0=300.0, frame_stride=2, seed=5)
+    f0 = render.frame(base, view, wire, stress=pulsed, frame_index=0)
+    f1 = render.frame(base, view, wire, stress=pulsed, frame_index=1)
+    f2 = render.frame(base, view, wire, stress=pulsed, frame_index=2)
+    assert np.array_equal(f0, f1)
+    assert not np.array_equal(f0, f2)
+
+
+def test_bolus_handles_cycles_disconnected_components_and_unknown_inlet():
+    class _Node:
+        def __init__(self, nid, pos):
+            self.id = nid
+            self.position_mm = np.asarray(pos, float)
+
+    class _Edge:
+        def __init__(self, eid, a, b, pts):
+            self.id = eid
+            self.node_a = a
+            self.node_b = b
+            self._pts = np.asarray(pts, float)
+
+    class _GraphAsset:
+        def __init__(self):
+            self.nodes = [
+                _Node("inlet", [0, 0, 0]),
+                _Node("left", [-10, 0, 10]),
+                _Node("right", [10, 0, 10]),
+                _Node("iso_a", [50, 0, 0]),
+                _Node("iso_b", [50, 0, 20]),
+            ]
+            # Symmetric cycle (communicating artery between left & right) + disconnected vessel.
+            self.edges = [
+                _Edge("e_l", "inlet", "left", np.linspace([0, 0, 0], [-10, 0, 10], 5)),
+                _Edge("e_r", "inlet", "right", np.linspace([0, 0, 0], [10, 0, 10], 5)),
+                _Edge("comm", "left", "right", np.linspace([-10, 0, 10], [10, 0, 10], 9)),
+                _Edge("disc", "iso_a", "iso_b", np.linspace([50, 0, 0], [50, 0, 20], 5)),
+            ]
+
+        def edge_arrays(self, e):
+            return e._pts, None
+
+    asset = _GraphAsset()
+    p = DSAStressParams(bolus_phase=0.95, bolus_width=0.25)
+    weights = edge_bolus_weights(asset, p, inlet_node="inlet")
+    # Communicating edge midpoint is farther from inlet than its two endpoints -> stronger weight at phase=0.95.
+    comm_w = weights[2]
+    assert float(comm_w[4]) > float(comm_w[0])
+    # Disconnected vessel receives zero contrast from this injection inlet.
+    assert np.all(weights[3] == 0.0)
+
+    with pytest.raises(ValueError, match="Unknown inlet_node"):
+        edge_bolus_weights(asset, p, inlet_node="missing_node")
+
+
+def test_measure_dsa_stats_handles_uint16_images():
+    img16 = np.full((64, 64), 52000, dtype=np.uint16)
+    img16[28:36, 10:54] = 18000
+    st = measure_dsa_stats(img16)
+    assert 0.70 < st["bg_median"] < 0.85
+    assert st["dynamic_range_p05_p95"] > 0.35
+

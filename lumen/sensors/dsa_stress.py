@@ -152,6 +152,8 @@ class DSAStressParams:
         object.__setattr__(
             self, "read_noise", _check_finite("read_noise", self.read_noise, 0.0, 500.0)
         )
+        if self.read_noise > 0.0 and self.i0 is None:
+            raise ValueError("read_noise requires a finite photon budget i0")
         object.__setattr__(
             self, "frame_stride", _check_int("frame_stride", self.frame_stride, 1, 16)
         )
@@ -318,9 +320,19 @@ def resolve_stress(
         base = DSAStressParams.from_dict(stress)
     else:
         raise TypeError(f"Unsupported stress specification: {type(stress).__name__}")
-    if seed is not None and seed != base.seed:
-        return replace(base, seed=seed)
+    if seed is not None:
+        validated_seed = _check_int("seed", seed, 0, 2**31 - 1)
+        if validated_seed != base.seed:
+            return replace(base, seed=validated_seed)
     return base
+
+
+def effective_frame_index(frame_index: int, stress: DSAStressParams) -> int:
+    """Quantize a frame counter under pulsed-fluoroscopy ``frame_stride``."""
+    idx = _check_int("frame_index", frame_index, 0, 2**31 - 1)
+    if stress.frame_stride <= 1:
+        return idx
+    return (idx // stress.frame_stride) * stress.frame_stride
 
 
 # -- 1. Anatomical bone background + mask-vs-contrast subtraction halo -----------------------
@@ -533,19 +545,22 @@ def edge_bolus_weights(
         adj.setdefault(e.node_a, []).append((e.node_b, length))
         adj.setdefault(e.node_b, []).append((e.node_a, length))
 
-    start = inlet_node
-    if start is None:
+    if inlet_node is not None:
+        if inlet_node not in adj:
+            raise ValueError(f"Unknown inlet_node {inlet_node!r} not present in vascular graph")
+        start = inlet_node
+    else:
         spawn = getattr(asset, "device_spawn", None)
         start = getattr(spawn, "node_id", None)
-    if start is None or start not in adj:
-        # Caudal-most node fallback (lowest z coordinate in LPS/RAS)
-        nodes = getattr(asset, "nodes", None)
-        if nodes:
-            candidates = [n for n in nodes if n.id in adj]
-            if candidates:
-                start = min(candidates, key=lambda n: float(n.position_mm[2])).id
-    if start is None or start not in adj:
-        start = edges[0].node_a
+        if start is None or start not in adj:
+            # Caudal-most node fallback (lowest z coordinate in LPS/RAS)
+            nodes = getattr(asset, "nodes", None)
+            if nodes:
+                candidates = [n for n in nodes if n.id in adj]
+                if candidates:
+                    start = min(candidates, key=lambda n: float(n.position_mm[2])).id
+        if start is None or start not in adj:
+            start = edges[0].node_a
 
     dist: dict[str, float] = {start: 0.0}
     heap: list[tuple[float, str]] = [(0.0, start)]
@@ -559,24 +574,34 @@ def edge_bolus_weights(
                 dist[v] = nd
                 heapq.heappush(heap, (nd, v))
 
-    max_dist = max(dist.values(), default=1.0)
-    # Include farthest edge midpoint/end in case graph has disconnected components
+    # Exact shortest-path interior geodesic distance along each reachable edge:
+    # min(da + s, db + (L - s)) is exact on both trees and cycles (communicating arteries)
+    # and invariant to subdividing any edge into shorter sub-edges.
+    edge_depths: list[np.ndarray | None] = []
+    max_dist = 0.0
     for e, arc in zip(edges, edge_arcs):
+        length = float(arc[-1])
         da = dist.get(e.node_a)
         db = dist.get(e.node_b)
-        if da is not None:
-            max_dist = max(max_dist, da + float(arc[-1]))
-        if db is not None:
-            max_dist = max(max_dist, db + float(arc[-1]))
-    max_dist = max(max_dist, 1e-6)
+        if da is None and db is None:
+            # Disconnected vessel component receives no contrast from this injection inlet.
+            edge_depths.append(None)
+            continue
+        if da is not None and db is not None:
+            depth = np.minimum(da + arc, db + np.maximum(length - arc, 0.0))
+        elif da is not None:
+            depth = da + arc
+        else:
+            depth = db + np.maximum(length - arc, 0.0)
+        edge_depths.append(depth)
+        max_dist = max(max_dist, float(np.max(depth)))
 
+    max_dist = max(max_dist, 1e-6)
     weights: list[np.ndarray] = []
-    for e, arc in zip(edges, edge_arcs):
-        length = max(float(arc[-1]), 1e-6)
-        frac = arc / length
-        da = dist.get(e.node_a, max_dist)
-        db = dist.get(e.node_b, max_dist)
-        depth = da + (db - da) * frac
+    for arc, depth in zip(edge_arcs, edge_depths):
+        if depth is None:
+            weights.append(np.zeros(len(arc), dtype=np.float32))
+            continue
         u = np.clip(depth / max_dist, 0.0, 1.0)
         weights.append(scale * _bolus_wave(u, params.bolus_phase, params.bolus_width))
     return weights
@@ -591,10 +616,15 @@ def _paint_segment_attenuation(
     width_px: float,
     peak_att: float,
 ) -> None:
+    """Paint one clutter polyline with sampling-invariant max-footprint attenuation."""
     h, w = att.shape
     half = max(0.5, width_px * 0.5)
+    seg_att = np.zeros((h, w), dtype=np.float32)
     for a, b in zip(uv[:-1], uv[1:]):
-        n = max(1, int(math.ceil(float(np.linalg.norm(b - a)) * 1.5)))
+        seg_len = float(np.linalg.norm(b - a))
+        if not math.isfinite(seg_len) or seg_len > 4.0 * max(h, w):
+            continue
+        n = max(1, int(math.ceil(seg_len * 1.5)))
         for t in np.linspace(0.0, 1.0, n + 1):
             c, r = a + (b - a) * t
             c0 = max(int(math.floor(c - half - 1)), 0)
@@ -608,7 +638,8 @@ def _paint_segment_attenuation(
                 np.arange(r0, r1, dtype=np.float32),
             )
             cover = np.clip(half + 0.5 - np.hypot(cc - c, rr - r), 0.0, 1.0)
-            att[r0:r1, c0:c1] += (cover * peak_att).astype(np.float32)
+            np.maximum(seg_att[r0:r1, c0:c1], (cover * peak_att).astype(np.float32), out=seg_att[r0:r1, c0:c1])
+    att += seg_att
 
 
 def clutter_attenuation(
@@ -659,27 +690,38 @@ def clutter_attenuation(
                 _paint_segment_attenuation(att, uv, 2.6, 2.2 * params.clutter_opacity)
 
     if params.coil_mass_radius_px > 0.0:
-        if target_uv is not None and np.all(np.isfinite(target_uv)):
+        draw_coil = True
+        if target_uv is None:
+            tc, tr = w * 0.5, h * 0.5
+        elif np.all(np.isfinite(target_uv)) and -params.coil_mass_radius_px <= float(target_uv[0]) <= w + params.coil_mass_radius_px and -params.coil_mass_radius_px <= float(target_uv[1]) <= h + params.coil_mass_radius_px:
             tc, tr = float(target_uv[0]), float(target_uv[1])
         else:
-            tc, tr = w * 0.5, h * 0.5
-        rad = float(params.coil_mass_radius_px)
-        off_ang = float(rng.uniform(0.0, 2.0 * math.pi))
-        mc = tc + 0.35 * rad * math.cos(off_ang)
-        mr = tr + 0.35 * rad * math.sin(off_ang)
-        c0, c1 = max(int(math.floor(mc - rad - 2)), 0), min(int(math.ceil(mc + rad + 2)) + 1, w)
-        r0, r1 = max(int(math.floor(mr - rad - 2)), 0), min(int(math.ceil(mr + rad + 2)) + 1, h)
-        if c1 > c0 and r1 > r0:
-            cc, rr = np.meshgrid(
-                np.arange(c0, c1, dtype=np.float32),
-                np.arange(r0, r1, dtype=np.float32),
-            )
-            dist_px = np.hypot(cc - mc, rr - mr)
-            # Dense core + irregular coiled filament texture
-            ang_px = np.arctan2(rr - mr, cc - mc)
-            wobble = 1.0 + 0.14 * np.sin(3.0 * ang_px + off_ang) + 0.08 * np.cos(5.0 * ang_px)
-            core = np.clip(1.0 - (dist_px / (rad * wobble)) ** 2, 0.0, 1.0)
-            att[r0:r1, c0:c1] += (2.4 * np.sqrt(core)).astype(np.float32)
+            # Explicit target is behind the source or far off-detector; skip target coil pack.
+            draw_coil = False
+            tc, tr = 0.0, 0.0
+        if draw_coil:
+            rad = float(params.coil_mass_radius_px)
+            bound = 1.25 * rad + 2.0
+            off_ang = float(rng.uniform(0.0, 2.0 * math.pi))
+            mc = tc + 0.35 * rad * math.cos(off_ang)
+            mr = tr + 0.35 * rad * math.sin(off_ang)
+            c0, c1 = max(int(math.floor(mc - bound)), 0), min(int(math.ceil(mc + bound)) + 1, w)
+            r0, r1 = max(int(math.floor(mr - bound)), 0), min(int(math.ceil(mr + bound)) + 1, h)
+            if c1 > c0 and r1 > r0:
+                cc, rr = np.meshgrid(
+                    np.arange(c0, c1, dtype=np.float32),
+                    np.arange(r0, r1, dtype=np.float32),
+                )
+                dist_px = np.hypot(cc - mc, rr - mr)
+                # Dense core + irregular coiled filament texture
+                ang_px = np.arctan2(rr - mr, cc - mc)
+                wobble = (
+                    1.0
+                    + 0.14 * np.sin(3.0 * ang_px + off_ang)
+                    + 0.08 * np.cos(5.0 * ang_px)
+                )
+                core = np.clip(1.0 - (dist_px / (rad * wobble)) ** 2, 0.0, 1.0)
+                att[r0:r1, c0:c1] += (2.4 * np.sqrt(core)).astype(np.float32)
 
     return att
 
@@ -708,9 +750,10 @@ def apply_detector_stress(
 # -- 4. Distributional statistics & real-DSA calibration -------------------------------------
 
 
-# Reference scalar image statistics representing published neuro-DSA (DIAS) and
-# endovascular catheter fluoroscopy (CathAction) quality regimes. Pure scalar summary
-# targets (no patient images or raw clinical data) for offline calibration checks.
+# Illustrative scalar summary-stat target regimes for offline calibration checks
+# (example neuro-DSA and endovascular fluoroscopy operating points; not raw patient data
+# or empirically fit dataset exports). Callers calibrating to a specific DIAS/CathAction
+# cohort should compute target_stats directly via ``measure_dsa_stats`` on their local data.
 REFERENCE_DISTRIBUTIONS: dict[str, dict[str, float]] = {
     "dias_dsa_reference": {
         "vessel_cnr": 5.5,
@@ -728,13 +771,23 @@ REFERENCE_DISTRIBUTIONS: dict[str, dict[str, float]] = {
 
 
 def _to_unit_gray(gray: np.ndarray) -> np.ndarray:
-    arr = np.asarray(gray, float)
+    raw = np.asarray(gray)
+    arr = raw.astype(float, copy=False)
     if arr.ndim != 2 or min(arr.shape) < 8:
         raise ValueError(f"Expected 2-D image at least 8x8, got shape {arr.shape}")
     if not np.isfinite(arr).all():
         raise ValueError("Image contains non-finite values")
-    if arr.max() > 1.0 + 1e-6 or gray.dtype == np.uint8:
+    if raw.dtype == np.uint8:
         arr = arr / 255.0
+    elif raw.dtype == np.uint16:
+        arr = arr / 65535.0
+    elif np.issubdtype(raw.dtype, np.integer) and arr.max() > 1.0:
+        hi = float(arr.max())
+        lo = float(arr.min())
+        arr = (arr - lo) / max(hi - lo, 1.0)
+    elif arr.max() > 1.0 + 1e-6:
+        hi = float(arr.max())
+        arr = arr / (255.0 if hi <= 255.0 else hi)
     return np.clip(arr, 0.0, 1.0)
 
 
@@ -871,7 +924,14 @@ def calibrate_stress_to_stats(
     initial_stats = dict(best_stats)
     trace = [{"iter": 0, "distance": round(best_loss, 5), "stats": dict(best_stats)}]
 
-    # Coordinate candidate grids per physical axis
+    # Paired halo grid activates bone_contrast + motion_shift_px together even from clean init.
+    halo_pairs: tuple[tuple[float, float], ...] = (
+        (0.0, 0.0),
+        (0.18, 0.8),
+        (0.32, 1.6),
+        (0.48, 2.8),
+        (0.65, 4.0),
+    )
     grids: list[tuple[str, tuple]] = [
         ("i0", (120.0, 220.0, 400.0, 750.0, 1500.0, 3000.0)),
         ("bone_contrast", (0.0, 0.15, 0.30, 0.45, 0.65)),
@@ -883,6 +943,17 @@ def calibrate_stress_to_stats(
 
     for it in range(1, max_iters + 1):
         improved = False
+        best_cand = current
+        for bc, ms in halo_pairs:
+            cand = replace(current, bone_contrast=bc, motion_shift_px=ms)
+            loss, st = _eval(cand)
+            if loss + 1e-6 < best_loss:
+                best_loss = loss
+                best_stats = st
+                best_cand = cand
+                improved = True
+        current = best_cand
+
         for field_name, candidates in grids:
             best_cand = current
             for val in candidates:
@@ -921,6 +992,7 @@ __all__ = [
     "clutter_attenuation",
     "distribution_distance",
     "edge_bolus_weights",
+    "effective_frame_index",
     "measure_dsa_stats",
     "resolve_stress",
     "subtraction_halo_attenuation",

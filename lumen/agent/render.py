@@ -28,6 +28,7 @@ from lumen.sensors.dsa_stress import (
     apply_detector_stress,
     clutter_attenuation,
     edge_bolus_weights,
+    effective_frame_index,
     resolve_stress,
     subtraction_halo_attenuation,
     venous_blush_attenuation,
@@ -71,20 +72,23 @@ class View:
     size: int = 384
     sdd_mm: float | None = None
 
+    def magnification(self, points) -> np.ndarray:
+        """Per-point pinhole magnification factor (1.0 everywhere in orthographic mode)."""
+        p = np.asarray(points, float).reshape(-1, 3) - np.asarray(self.center, float)
+        if self.sdd_mm is None:
+            return np.ones(len(p), dtype=float)
+        d = view_direction(self.lao, self.cra)
+        sod = 0.6 * float(self.sdd_mm)
+        depth = sod + (p @ d)
+        valid = depth > 1e-3
+        return np.where(valid, sod / np.where(valid, depth, 1.0), np.nan)
+
     def project(self, points) -> np.ndarray:
         """Pixel coordinates (column, row) of 3-D points; row 0 is the top of the image."""
         d = view_direction(self.lao, self.cra)
         right, up = _image_axes(d)
         p = np.asarray(points, float).reshape(-1, 3) - np.asarray(self.center, float)
-        base_scale = self.size / self.field_mm
-        if self.sdd_mm is None:
-            scale = base_scale
-        else:
-            sod = 0.6 * float(self.sdd_mm)
-            # Detector is in direction +d from center, X-ray source is at -d * sod
-            depth = sod + (p @ d)
-            valid = depth > 1e-3
-            scale = np.where(valid, (sod / np.where(valid, depth, 1.0)) * base_scale, np.nan)
+        scale = self.magnification(points) * (self.size / self.field_mm)
         col = (p @ right) * scale + self.size / 2.0
         row = self.size / 2.0 - (p @ up) * scale
         return np.stack([col, row], axis=1)
@@ -121,13 +125,7 @@ def _chord_layer(
     else:
         pts, rs, ws = _densify_with_weights(points, radii, weights, step=step)
     uv = view.project(pts)
-    if view.sdd_mm is not None:
-        d = view_direction(view.lao, view.cra)
-        sod = 0.6 * float(view.sdd_mm)
-        depth = sod + (pts - np.asarray(view.center, float)) @ d
-        mag = np.where(depth > 1e-3, sod / np.where(depth > 1e-3, depth, 1.0), np.nan)
-    else:
-        mag = None
+    mag = view.magnification(pts) if view.sdd_mm is not None else None
     out = np.zeros((size, size), np.float32)
     for idx, ((c, r), rad) in enumerate(zip(uv, rs)):
         if not (np.isfinite(c) and np.isfinite(r)):
@@ -222,13 +220,66 @@ def roadmap(
     return np.clip(BACKGROUND * np.exp(-att), 0.01, 1.0).astype(np.float32)
 
 
-def _stroke(img: np.ndarray, uv: np.ndarray, width_px: float, level: float):
+def _stroke(
+    img: np.ndarray,
+    uv: np.ndarray,
+    width_px: float | np.ndarray,
+    level: float,
+):
+    """Stroke contiguous finite polyline segments with optional per-vertex widths.
+
+    Segments with any non-finite endpoint or both endpoints far outside the detector
+    bounds are skipped so behind-source gaps are never bridged and near-source extreme
+    projections never cause unbounded raster loops.
+    """
     size = img.shape[0]
-    half = width_px / 2.0
-    for a, b in zip(uv[:-1], uv[1:]):
-        n = max(1, int(np.ceil(np.linalg.norm(b - a) * 2)))
+    widths = np.broadcast_to(np.asarray(width_px, float), (len(uv),))
+    max_width = 0.25 * size
+    for idx, (a, b) in enumerate(zip(uv[:-1], uv[1:])):
+        if not (np.isfinite(a).all() and np.isfinite(b).all()):
+            continue
+        w_seg = float(0.5 * (widths[idx] + widths[idx + 1]))
+        if not np.isfinite(w_seg) or w_seg <= 0.0:
+            continue
+        w_seg = min(w_seg, max_width)
+        half = w_seg / 2.0
+        pad = half + 2.0
+        # Liang-Barsky clip to padded image box [-pad, size + pad] so huge near-source
+        # coordinates only step across the visible portion of the segment.
+        lo, hi = -pad, size + pad
+        t0, t1 = 0.0, 1.0
+        dx, dy = float(b[0] - a[0]), float(b[1] - a[1])
+        visible = True
+        for p_val, q_val in (
+            (-dx, float(a[0]) - lo),
+            (dx, hi - float(a[0])),
+            (-dy, float(a[1]) - lo),
+            (dy, hi - float(a[1])),
+        ):
+            if abs(p_val) < 1e-12:
+                if q_val < 0.0:
+                    visible = False
+                    break
+            else:
+                r_val = q_val / p_val
+                if p_val < 0.0:
+                    if r_val > t1:
+                        visible = False
+                        break
+                    t0 = max(t0, r_val)
+                else:
+                    if r_val < t0:
+                        visible = False
+                        break
+                    t1 = min(t1, r_val)
+        if not visible:
+            continue
+        pa = a + (b - a) * t0
+        pb = a + (b - a) * t1
+        seg_px = float(np.linalg.norm(pb - pa))
+        n = max(1, int(np.ceil(seg_px * 2.0)))
         for t in np.linspace(0.0, 1.0, n + 1):
-            c, r = a + (b - a) * t
+            c, r = pa + (pb - pa) * t
             c0, c1 = int(np.floor(c - half - 1)), int(np.ceil(c + half + 1)) + 1
             r0, r1 = int(np.floor(r - half - 1)), int(np.ceil(r + half + 1)) + 1
             c0, r0, c1, r1 = max(c0, 0), max(r0, 0), min(c1, size), min(r1, size)
@@ -257,30 +308,47 @@ def frame(
     target=None,
     *,
     wire_radius_mm=0.2,
-    seed: int = 0,
+    seed: int | None = None,
     stress: str | DSAStressParams | dict | None = None,
+    frame_index: int | None = None,
 ) -> np.ndarray:
     """One fluoroscopy frame as 8-bit grey: road-map, wire, target ring and noise.
 
     With default ``stress=None`` (or ``"clean"``), preserves exact baseline output.
-    When ``stress`` is active, overlays radiopaque clutter/coil occluders, passes the
-    scene through ``lumen.sensors.realism.degrade`` (Poisson quantum dose, MTF blur,
-    scatter, beam hardening), and overlays the electronic road-map target ring last.
+    When ``stress`` is active, applies per-vertex pinhole wire magnification when
+    perspective is enabled, overlays radiopaque clutter/coil occluders, passes the
+    scene through ``lumen.sensors.realism.degrade``, and overlays the electronic
+    road-map target ring last. When ``frame_index`` is supplied and
+    ``stress.frame_stride > 1``, the pulse index is quantized via
+    ``effective_frame_index`` so intermediate pulses share the same stochastic pulse seed.
     """
     st = resolve_stress(stress)
     eff_view = _effective_view(view, st)
+    eff_seed = st.seed if seed is None else int(seed)
+    if frame_index is not None:
+        eff_seed = eff_seed * 1_000_003 + effective_frame_index(frame_index, st)
+
     img = base.copy()
-    uv = eff_view.project(wire_nodes)
-    finite_mask = np.isfinite(uv).all(axis=1)
-    uv = uv[finite_mask]
-    width = max(1.6, 2.0 * wire_radius_mm * eff_view.size / eff_view.field_mm)
+    pts = np.asarray(wire_nodes, float).reshape(-1, 3)
+    uv = eff_view.project(pts)
+    base_width = 2.0 * wire_radius_mm * eff_view.size / eff_view.field_mm
+    if eff_view.sdd_mm is not None:
+        mag = eff_view.magnification(pts)
+        widths = np.maximum(1.6, base_width * mag)
+    else:
+        widths = max(1.6, base_width)
     if len(uv) >= 2:
-        _stroke(img, uv, width, WIRE_LEVEL)
+        _stroke(img, uv, widths, WIRE_LEVEL)
 
     if st.is_identity:
         if target is not None:
-            _ring(img, eff_view.project(target)[0], radius_px=max(7.0, 0.025 * eff_view.size), level=0.97)
-        rng = np.random.default_rng(seed)
+            _ring(
+                img,
+                eff_view.project(target)[0],
+                radius_px=max(7.0, 0.025 * eff_view.size),
+                level=0.97,
+            )
+        rng = np.random.default_rng(eff_seed)
         img = img + rng.normal(0.0, NOISE, img.shape) * np.sqrt(np.clip(img, 0.05, 1.0))
         return (np.clip(img, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
 
@@ -296,10 +364,10 @@ def frame(
     if clutter.any():
         img = np.clip(img * np.exp(-clutter), 0.01, 1.0)
 
-    img = apply_detector_stress(img, st, seed=seed)
+    img = apply_detector_stress(img, st, seed=eff_seed)
     if st.i0 is None:
         # Preserve mild quantum texture when only non-dose stressors (e.g. motion halo) are active
-        rng = np.random.default_rng(seed)
+        rng = np.random.default_rng(eff_seed)
         img = img + rng.normal(0.0, NOISE, img.shape) * np.sqrt(np.clip(img, 0.05, 1.0))
     if target is not None and target_uv is not None:
         _ring(img, target_uv, radius_px=max(7.0, 0.025 * eff_view.size), level=0.97)

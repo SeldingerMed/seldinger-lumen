@@ -201,7 +201,14 @@ class Session:
 
     def image(self) -> bytes:
         """The current fluoroscopy frame as PNG."""
-        key = (self.view.lao, self.view.cra, self.view.field_mm, self.view.center)
+        key = (
+            self.view.lao,
+            self.view.cra,
+            self.view.field_mm,
+            self.view.center,
+            self.view.size,
+            self.view.sdd_mm,
+        )
         if key not in self._roadmaps:
             if len(self._roadmaps) >= ROADMAP_CACHE:     # forget the oldest view
                 del self._roadmaps[next(iter(self._roadmaps))]
