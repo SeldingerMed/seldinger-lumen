@@ -170,6 +170,8 @@ To plug in an agent or a frontier model (tools, fluoroscopy frames, MCP, a zero-
 
 For offline measured-input phantom replay, including a runnable synthetic example and the capture/export checklist, see [Phantom replay](docs/PHANTOM_REPLAY.md).
 
+For parameterized physical DSA visual stressors (motion subtraction halos, graph-propagated contrast bolus, coil/device clutter, pinhole perspective, detector physics) and real-DSA distribution calibration, see [DSA visual stressors](docs/DSA_STRESS.md).
+
 ## Citation
 
 ```bibtex

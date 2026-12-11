@@ -201,7 +201,14 @@ class Session:
 
     def image(self) -> bytes:
         """The current fluoroscopy frame as PNG."""
-        key = (self.view.lao, self.view.cra, self.view.field_mm, self.view.center)
+        key = (
+            self.view.lao,
+            self.view.cra,
+            self.view.field_mm,
+            self.view.center,
+            self.view.size,
+            self.view.sdd_mm,
+        )
         if key not in self._roadmaps:
             if len(self._roadmaps) >= ROADMAP_CACHE:     # forget the oldest view
                 del self._roadmaps[next(iter(self._roadmaps))]
@@ -324,7 +331,7 @@ class Session:
             center = tuple(float(x) for x in np.asarray(self.env.sim.body_positions(), float)[-1])
         else:
             center = self._home
-        self.view = render.View(lao, cra, center, fld, self.size)
+        self.view = render.View(lao, cra, center, fld, self.size, sdd_mm=v.sdd_mm)
         return f"C-arm moved to {self.view.describe()}."
 
     def _end(self, ended_by: str, claimed: bool | None = None):
