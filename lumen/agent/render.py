@@ -23,6 +23,16 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from lumen.sensors.dsa_stress import (
+    DSAStressParams,
+    apply_detector_stress,
+    clutter_attenuation,
+    edge_bolus_weights,
+    resolve_stress,
+    subtraction_halo_attenuation,
+    venous_blush_attenuation,
+)
+
 BACKGROUND = 0.80          # soft tissue transmission
 MU_CONTRAST = 0.10         # 1/mm, contrast-filled lumen
 WIRE_LEVEL = 0.12          # transmission under the radiopaque wire
@@ -47,19 +57,34 @@ def _image_axes(direction: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 @dataclass(frozen=True)
 class View:
-    """A C-arm position and field: angles in degrees, the field's centre and width in mm."""
+    """A C-arm position and field: angles in degrees, the field's centre and width in mm.
+
+    When ``sdd_mm`` is None (default), projection is parallel orthographic. When set to a
+    finite source-to-detector distance (mm), uses pinhole perspective with the isocenter at
+    ``0.6 * sdd_mm`` from the X-ray source so ``field_mm`` remains exact at ``center`` while
+    off-center anatomy experiences true depth-dependent magnification and foreshortening.
+    """
     lao: float
     cra: float
     center: tuple
     field_mm: float
     size: int = 384
+    sdd_mm: float | None = None
 
     def project(self, points) -> np.ndarray:
         """Pixel coordinates (column, row) of 3-D points; row 0 is the top of the image."""
         d = view_direction(self.lao, self.cra)
         right, up = _image_axes(d)
         p = np.asarray(points, float).reshape(-1, 3) - np.asarray(self.center, float)
-        scale = self.size / self.field_mm
+        base_scale = self.size / self.field_mm
+        if self.sdd_mm is None:
+            scale = base_scale
+        else:
+            sod = 0.6 * float(self.sdd_mm)
+            # Detector is in direction +d from center, X-ray source is at -d * sod
+            depth = sod + (p @ d)
+            valid = depth > 1e-3
+            scale = np.where(valid, (sod / np.where(valid, depth, 1.0)) * base_scale, np.nan)
         col = (p @ right) * scale + self.size / 2.0
         row = self.size / 2.0 - (p @ up) * scale
         return np.stack([col, row], axis=1)
@@ -80,39 +105,121 @@ def _densify(points: np.ndarray, radii: np.ndarray, step: float):
     return np.concatenate(pts), np.concatenate(rs)
 
 
-def _chord_layer(view: View, points: np.ndarray, radii: np.ndarray) -> np.ndarray:
+def _chord_layer(
+    view: View,
+    points: np.ndarray,
+    radii: np.ndarray,
+    weights: np.ndarray | None = None,
+) -> np.ndarray:
     """Path length (mm) through one tube: the deepest chord of its discs at each pixel."""
     size = view.size
     px_mm = view.field_mm / size
-    pts, rs = _densify(points, radii, step=max(px_mm, 0.25))
+    step = max(px_mm, 0.25)
+    if weights is None:
+        pts, rs = _densify(points, radii, step=step)
+        ws = None
+    else:
+        pts, rs, ws = _densify_with_weights(points, radii, weights, step=step)
     uv = view.project(pts)
+    if view.sdd_mm is not None:
+        d = view_direction(view.lao, view.cra)
+        sod = 0.6 * float(view.sdd_mm)
+        depth = sod + (pts - np.asarray(view.center, float)) @ d
+        mag = np.where(depth > 1e-3, sod / np.where(depth > 1e-3, depth, 1.0), np.nan)
+    else:
+        mag = None
     out = np.zeros((size, size), np.float32)
-    for (c, r), rad in zip(uv, rs):
-        rp = rad / px_mm
+    for idx, ((c, r), rad) in enumerate(zip(uv, rs)):
+        if not (np.isfinite(c) and np.isfinite(r)):
+            continue
+        w_val = 1.0 if ws is None else float(ws[idx])
+        if w_val <= 1e-6:
+            continue
+        m_val = 1.0 if mag is None else float(mag[idx])
+        if not np.isfinite(m_val) or m_val <= 0.0:
+            continue
+        rad_eff = rad * m_val
+        rp = rad_eff / px_mm
         c0, c1 = int(np.floor(c - rp)), int(np.ceil(c + rp)) + 1
         r0, r1 = int(np.floor(r - rp)), int(np.ceil(r + rp)) + 1
         if c1 <= 0 or r1 <= 0 or c0 >= size or r0 >= size:
             continue
         c0, r0, c1, r1 = max(c0, 0), max(r0, 0), min(c1, size), min(r1, size)
         cc, rr = np.meshgrid(np.arange(c0, c1) + 0.0, np.arange(r0, r1) + 0.0)
-        d2 = ((cc - c) ** 2 + (rr - r) ** 2) * px_mm ** 2
-        chord = 2.0 * np.sqrt(np.clip(rad ** 2 - d2, 0.0, None))
+        d2 = ((cc - c) ** 2 + (rr - r) ** 2) * (px_mm / m_val) ** 2
+        chord = 2.0 * np.sqrt(np.clip(rad ** 2 - d2, 0.0, None)) * w_val
         np.maximum(out[r0:r1, c0:c1], chord, out=out[r0:r1, c0:c1])
     return out
 
 
-def roadmap(asset, view: View) -> np.ndarray:
+def _densify_with_weights(
+    points: np.ndarray,
+    radii: np.ndarray,
+    weights: np.ndarray,
+    step: float,
+):
+    pts, rs, ws = [points[:1]], [radii[:1]], [weights[:1]]
+    for a, b, ra, rb, wa, wb in zip(
+        points[:-1], points[1:], radii[:-1], radii[1:], weights[:-1], weights[1:]
+    ):
+        n = max(1, int(np.ceil(np.linalg.norm(b - a) / step)))
+        t = (np.arange(1, n + 1) / n)[:, None]
+        t1 = t[:, 0]
+        pts.append(a + (b - a) * t)
+        rs.append(ra + (rb - ra) * t1)
+        ws.append(wa + (wb - wa) * t1)
+    return np.concatenate(pts), np.concatenate(rs), np.concatenate(ws)
+
+
+def _effective_view(view: View, stress: DSAStressParams) -> View:
+    if stress.perspective_sdd_mm is not None and view.sdd_mm is None:
+        return View(
+            view.lao,
+            view.cra,
+            view.center,
+            view.field_mm,
+            view.size,
+            sdd_mm=stress.perspective_sdd_mm,
+        )
+    return view
+
+
+def roadmap(
+    asset,
+    view: View,
+    *,
+    stress: str | DSAStressParams | dict | None = None,
+    inlet_node: str | None = None,
+    seed: int | None = None,
+) -> np.ndarray:
     """The contrast road-map's transmission image (1 = clear) for every vessel of an asset."""
-    length = np.zeros((view.size, view.size), np.float32)
-    for e in asset.edges:
+    st = resolve_stress(stress, seed=seed)
+    eff_view = _effective_view(view, st)
+    use_bolus = st.bolus_phase is not None or st.bolus_attenuation_scale != 1.0
+    bolus_weights = (
+        edge_bolus_weights(asset, st, inlet_node=inlet_node) if use_bolus else None
+    )
+    length = np.zeros((eff_view.size, eff_view.size), np.float32)
+    for idx, e in enumerate(asset.edges):
         pts, field = asset.edge_arrays(e)
         pts = np.asarray(pts, float)
         # the lumen's mean radius around the circumference, along the centreline
         arc = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))]
         s = arc * (field.s[-1] / arc[-1]) if arc[-1] > 0 else arc
         radii = np.interp(s, field.s, field.R.mean(axis=1))
-        length += _chord_layer(view, pts, radii)
-    return BACKGROUND * np.exp(-MU_CONTRAST * length)
+        w = None if bolus_weights is None else bolus_weights[idx]
+        length += _chord_layer(eff_view, pts, radii, weights=w)
+
+    if st.is_identity:
+        return BACKGROUND * np.exp(-MU_CONTRAST * length)
+
+    att = MU_CONTRAST * length
+    shape = (eff_view.size, eff_view.size)
+    att = att + subtraction_halo_attenuation(
+        shape, st, lao_deg=eff_view.lao, cra_deg=eff_view.cra, seed=st.seed
+    )
+    att = att + venous_blush_attenuation(shape, st.venous_overlap, seed=st.seed)
+    return np.clip(BACKGROUND * np.exp(-att), 0.01, 1.0).astype(np.float32)
 
 
 def _stroke(img: np.ndarray, uv: np.ndarray, width_px: float, level: float):
@@ -143,17 +250,59 @@ def _ring(img: np.ndarray, center, radius_px: float, level: float, width_px: flo
     np.maximum(img, cover * level, out=img)
 
 
-def frame(base: np.ndarray, view: View, wire_nodes, target=None, *, wire_radius_mm=0.2,
-          seed: int = 0) -> np.ndarray:
-    """One fluoroscopy frame as 8-bit grey: road-map, wire, target ring and noise."""
+def frame(
+    base: np.ndarray,
+    view: View,
+    wire_nodes,
+    target=None,
+    *,
+    wire_radius_mm=0.2,
+    seed: int = 0,
+    stress: str | DSAStressParams | dict | None = None,
+) -> np.ndarray:
+    """One fluoroscopy frame as 8-bit grey: road-map, wire, target ring and noise.
+
+    With default ``stress=None`` (or ``"clean"``), preserves exact baseline output.
+    When ``stress`` is active, overlays radiopaque clutter/coil occluders, passes the
+    scene through ``lumen.sensors.realism.degrade`` (Poisson quantum dose, MTF blur,
+    scatter, beam hardening), and overlays the electronic road-map target ring last.
+    """
+    st = resolve_stress(stress)
+    eff_view = _effective_view(view, st)
     img = base.copy()
-    uv = view.project(wire_nodes)
-    width = max(1.6, 2.0 * wire_radius_mm * view.size / view.field_mm)
-    _stroke(img, uv, width, WIRE_LEVEL)
-    if target is not None:
-        _ring(img, view.project(target)[0], radius_px=max(7.0, 0.025 * view.size), level=0.97)
-    rng = np.random.default_rng(seed)
-    img = img + rng.normal(0.0, NOISE, img.shape) * np.sqrt(np.clip(img, 0.05, 1.0))
+    uv = eff_view.project(wire_nodes)
+    finite_mask = np.isfinite(uv).all(axis=1)
+    uv = uv[finite_mask]
+    width = max(1.6, 2.0 * wire_radius_mm * eff_view.size / eff_view.field_mm)
+    if len(uv) >= 2:
+        _stroke(img, uv, width, WIRE_LEVEL)
+
+    if st.is_identity:
+        if target is not None:
+            _ring(img, eff_view.project(target)[0], radius_px=max(7.0, 0.025 * eff_view.size), level=0.97)
+        rng = np.random.default_rng(seed)
+        img = img + rng.normal(0.0, NOISE, img.shape) * np.sqrt(np.clip(img, 0.05, 1.0))
+        return (np.clip(img, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+
+    target_uv = tuple(eff_view.project(target)[0]) if target is not None else None
+    clutter = clutter_attenuation(
+        img.shape,
+        st,
+        target_uv=target_uv,
+        lao_deg=eff_view.lao,
+        cra_deg=eff_view.cra,
+        seed=st.seed,
+    )
+    if clutter.any():
+        img = np.clip(img * np.exp(-clutter), 0.01, 1.0)
+
+    img = apply_detector_stress(img, st, seed=seed)
+    if st.i0 is None:
+        # Preserve mild quantum texture when only non-dose stressors (e.g. motion halo) are active
+        rng = np.random.default_rng(seed)
+        img = img + rng.normal(0.0, NOISE, img.shape) * np.sqrt(np.clip(img, 0.05, 1.0))
+    if target is not None and target_uv is not None:
+        _ring(img, target_uv, radius_px=max(7.0, 0.025 * eff_view.size), level=0.97)
     return (np.clip(img, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
 
 

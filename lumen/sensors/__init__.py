@@ -8,6 +8,9 @@ that proves the swap — same scene, different observation model.
 """
 
 from lumen.sensors.carm import CArm
+from lumen.sensors.dsa_stress import (DSA_STRESS_PRESETS, PRESET_ORDER, REFERENCE_DISTRIBUTIONS,
+                                      DSAStressParams, calibrate_stress_to_stats,
+                                      distribution_distance, measure_dsa_stats, resolve_stress)
 from lumen.sensors.device_as_sensor import (device_on_wall, device_wall_and_friction,
                                             device_with_friction, estimate_friction,
                                             estimate_wall_and_friction, estimate_wall_stiffness,
@@ -31,4 +34,7 @@ __all__ = ["FluoroSensor", "CArm",
            "joint_identifiability",                      # L1.2 joint wall+friction (M2)
            "detect_device_tip", "device_centroid",       # L1.3 perception front-end
            "RealismParams", "degrade", "LuminalCamera",  # L1.4 realism seam + 2nd modality
+           "DSAStressParams", "DSA_STRESS_PRESETS", "PRESET_ORDER",
+           "REFERENCE_DISTRIBUTIONS", "resolve_stress", "measure_dsa_stats",
+           "distribution_distance", "calibrate_stress_to_stats",
            "write_png", "write_avi"]                      # preview exporters
