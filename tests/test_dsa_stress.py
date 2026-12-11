@@ -333,6 +333,26 @@ def test_bolus_handles_cycles_disconnected_components_and_unknown_inlet():
         edge_bolus_weights(asset, p, inlet_node="missing_node")
 
 
+def test_chord_layer_uses_winning_geodesic_sample_weight_without_bleed():
+    # Straight horizontal tube along x in [-20, 20] mm with a sharp step in bolus weight
+    # at x = 0 (1.0 on the left, 0.2 on the right) and radius 4 mm (8 px at 80 mm / 160 px).
+    view = render.View(0.0, 0.0, (0.0, 0.0, 0.0), 80.0, size=160)
+    xs = np.linspace(-20.0, 20.0, 161)
+    pts = np.column_stack([xs, np.zeros_like(xs), np.zeros_like(xs)])
+    radii = np.full(len(xs), 4.0)
+    weights = np.where(xs < 0.0, 1.0, 0.2).astype(np.float32)
+
+    layer = render._chord_layer(view, pts, radii, weights=weights)
+    # 2 pixels (1 mm) to the right of the step, well inside the 8 px disc radius of the
+    # high-weight neighbor: the winning geometric sample owns the pixel, so chord is
+    # 2 * 4.0 * 0.2 = 1.6 mm rather than being overwritten by the x < 0 neighbor (~7.7 mm).
+    row = 80
+    col_left = 76   # x = -2 mm -> weight 1.0 -> chord ~ 8.0 mm
+    col_right = 82  # x = +1 mm -> weight 0.2 -> chord ~ 1.6 mm
+    assert float(layer[row, col_left]) == pytest.approx(8.0, abs=0.15)
+    assert float(layer[row, col_right]) == pytest.approx(1.6, abs=0.15)
+
+
 def test_measure_dsa_stats_handles_uint16_images():
     img16 = np.full((64, 64), 52000, dtype=np.uint16)
     img16[28:36, 10:54] = 18000

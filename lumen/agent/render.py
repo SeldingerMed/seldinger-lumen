@@ -124,14 +124,14 @@ def _chord_layer(
         ws = None
     else:
         pts, rs, ws = _densify_with_weights(points, radii, weights, step=step)
+        if not np.any(ws > 1e-6):
+            return np.zeros((size, size), np.float32)
     uv = view.project(pts)
     mag = view.magnification(pts) if view.sdd_mm is not None else None
     out = np.zeros((size, size), np.float32)
+    w_map = np.zeros((size, size), np.float32) if ws is not None else None
     for idx, ((c, r), rad) in enumerate(zip(uv, rs)):
         if not (np.isfinite(c) and np.isfinite(r)):
-            continue
-        w_val = 1.0 if ws is None else float(ws[idx])
-        if w_val <= 1e-6:
             continue
         m_val = 1.0 if mag is None else float(mag[idx])
         if not np.isfinite(m_val) or m_val <= 0.0:
@@ -145,8 +145,16 @@ def _chord_layer(
         c0, r0, c1, r1 = max(c0, 0), max(r0, 0), min(c1, size), min(r1, size)
         cc, rr = np.meshgrid(np.arange(c0, c1) + 0.0, np.arange(r0, r1) + 0.0)
         d2 = ((cc - c) ** 2 + (rr - r) ** 2) * (px_mm / m_val) ** 2
-        chord = 2.0 * np.sqrt(np.clip(rad ** 2 - d2, 0.0, None)) * w_val
-        np.maximum(out[r0:r1, c0:c1], chord, out=out[r0:r1, c0:c1])
+        chord = (2.0 * np.sqrt(np.clip(rad ** 2 - d2, 0.0, None))).astype(np.float32)
+        patch = out[r0:r1, c0:c1]
+        if w_map is None:
+            np.maximum(patch, chord, out=patch)
+        else:
+            better = chord > patch
+            patch[better] = chord[better]
+            w_map[r0:r1, c0:c1][better] = float(ws[idx])
+    if w_map is not None:
+        out *= w_map
     return out
 
 
