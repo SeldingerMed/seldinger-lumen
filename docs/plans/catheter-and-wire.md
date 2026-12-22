@@ -182,3 +182,87 @@ substep. Average those sums over the completed, equal-duration substeps,
 then convert to newtons with the same device factor as wall force. A stop
 before the first solve reports zero seconds and zero force. See the
 [wire data sheet](../WIRE_DATA.md#force-to-advance-the-wire) for the scan run.
+
+
+## Scripted access with both devices
+
+On `head-neck-cta`, the 5F guide entered the brachiocephalic trunk and
+stayed there with both hands still. On the generated `arch`, the wire
+reached the left subclavian target with the catheter in the same branch.
+Neither run registered vessel overlap. The left iliac approach and the
+right internal carotid approach remain open.
+
+```bash
+python -m lumen.experiments.paired_routes neck --out neck.json
+lumen view head-neck-cta --replay neck.json --out neck.html
+python -m lumen.experiments.paired_routes arch --out arch.json
+lumen view arch --replay arch.json --out arch.html
+```
+
+Choose a new output file for each run. The first part of each row names
+the route, the second the `--technique`. For example, use `aorta --technique
+close --out aorta-close.json` after the module name. These runs are separate
+from the ranked tasks.
+
+### What counts
+
+Both tips must belong to the last vessel, beyond its 4 mm junction blend,
+with the wire ahead. The script checks the live positions and the tracked
+route distances. A guide must meet that test after a catheter push and
+again after a 50 ms hold. On the neck CTA both tips stayed on `e37` beyond
+`j4`. The replay's `access.status` says `parked`. The viewer measures the
+wire against the far end of the trunk, still 18.82 mm away. Continuing to
+push the wire instead of holding triggered a bore stop in a separate probe.
+
+For the arch and M1 runs the wire must also reach the environment target.
+The arch starts at `arch_mid`, as in the one-wire subclavian test, and
+ends at `subclavian_out`. The catheter followed into `left_subclavian`.
+The three CTAs start at `inlet`, without an automatic guide start.
+
+All control distances, device model settings and stopping rules here are
+model parameters. Both tips start straight at rest. `alternate` uses 16 wire
+nodes and alternates 2 mm pushes. `close` uses 12 nodes and 1 mm pushes:
+after the first wire push, advance the catheter while the wire leads by
+at least 3 mm along the opening axis. `probe` uses 10 nodes and two 2 mm
+pushes per hand. Changing the node count also changes how much of each
+rod starts in the vessel. The microwire radius is 0.178 mm. The 0.035 inch
+wire and the [named catheters](../WIRE_DATA.md#catheter-presets) use their
+presets. The arch uses the straight model catheter, not the SL-10.
+
+### CPU results
+
+Frozen source `906e18a`. Radii compare the minimum from `narrowest_lumen()`
+with the catheter outer radius before the first push. All other pairs are
+wire / catheter. Overlap and wall force are maxima across all actions.
+Advance is the largest positive action-mean bore resistance during a wire
+push, including partial pushes. Tip distances follow the route from its
+start. The script checks the 0.3 mm overlap limit before rounding.
+
+| Route and technique | Catheter + wire | Result | Steps | Radii (mm) | Overlap (mm) | Wall (N) | Advance (N) | Tips (mm) |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| neck-alternate | chaperon-5f + 0.035 | parked | 15 | 5.886 / 0.840 | 0.000 / 0.000 | 0.26610 / 0.00000 | 0.07877 | 40.70 / 36.49 |
+| arch-close | straight + micro | reached | 95 | 1.750 / 0.650 | 0.000 / 0.000 | 1.36070 / 2.10038 | 0.00411 | 67.28 / 64.39 |
+| aorta-alternate | chaperon-5f + 0.035 | bore stop | 39 | 2.596 / 0.840 | 0.000 / 0.000 | 2.87244 / 2.07116 | 0.07199 | 66.35 / 59.01 |
+| aorta-close | chaperon-5f + 0.035 | bore stop | 74 | 2.596 / 0.840 | 0.000 / 0.000 | 2.59915 / 2.43773 | 0.01495 | 54.34 / 51.50 |
+| aorta-probe | chaperon-5f + 0.035 | bore stop | 30 | 2.596 / 0.840 | 0.000 / 0.000 | 0.75766 / 2.36105 | 0.05912 | 46.97 / 38.11 |
+| m1-alternate | sl-10 + micro | bore stop | 1 | 1.367 / 0.280 | 0.000 / 0.000 | 0.00000 / 0.06920 | 0.01801 | 31.23 / 25.67 |
+| m1-close | sl-10 + micro | bore stop | 1 | 1.367 / 0.280 | 0.000 / 0.000 | 0.08383 / 0.00000 | 0.02172 | 21.33 / 15.19 |
+| m1-probe | sl-10 + micro | bore stop | 1 | 1.367 / 0.280 | 0.000 / 0.000 | 0.04922 / 0.00000 | 0.01382 | 17.50 / 12.02 |
+
+### Open routes
+
+A bore stop is unsafe even with zero vessel overlap. In each of these six
+runs the wire was advancing with the catheter hand still when the solver
+could no longer verify the wire inside the catheter. The shared-length
+check returned zero. This does not establish a vessel narrowing or tell
+which part of the bore failed.
+
+- **`aorta`**: `aorta-cta`, left iliac inlet to brachiocephalic trunk.
+  Both tips stopped in the left iliac artery (`e6`), before the first
+  junction `j0` at 233.1 mm. Even the longest advance stopped short of
+  the aorta. None reached the turn into the trunk.
+- **`m1`**: `head-cta-aneurysm`, right internal carotid to `j2`. We use
+  the first middle cerebral edge (`e17`, `j1` to `j2`) as the M1 segment.
+  All three starting lengths stopped on the first wire push in the
+  infraclinoid carotid (`e15`), before `j0` at 51.6 mm. None got as far
+  as the first catheter push.
