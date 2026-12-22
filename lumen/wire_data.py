@@ -12,10 +12,10 @@ the wall pushes back exactly as hard as the wire's bending pushes on it, so cont
 the same factor. Lumen's native wall load stays in solver units (``lumen.safety``); a
 device-referenced force is reported beside it, never instead of it.
 
-The sheet is built from the solver's own stiffness and the standard beam results: Euler buckling
+The beam rows use the solver's own stiffness and the standard beam results: Euler buckling
 of a fixed-free column, ``P = pi^2 EI / (4 a^2)``, and a centre-loaded beam on two supports,
 ``F = 48 EI d / L^3``. ``tests/test_wire_data.py`` checks that the simulated wire buckles where
-the formula says.
+the formula says. The insertion row comes from a paired run on a shipped scan.
 """
 
 from __future__ import annotations
@@ -102,6 +102,8 @@ ASSUMPTIONS = (
     "single-tube environments are frictionless. It acts on the wall's "
     "contact force, which starts 0.3 mm before the wire touches the wall, so in vessels under "
     "about 1 mm across the wire feels wall load and friction without touching.",
+    "Only paired TreeNavEnv uses bore friction by default. The insertion row measures the "
+    "axial drag in a short catheter, not total force at the hand.",
     "Motion is quasi-static: the wire settles each step, so it has no realistic inertia or whip.",
 )
 
@@ -186,9 +188,12 @@ def wire_sheet(wire: str) -> dict:
             "model limit", _published("torque_out_deg_at_360_in", wire),
             "the hand turns the simulated wire 30 mm from its tip, so twist arrives without the "
             "lag a full-length wire shows")
-        row("insertion_force_n", "Force to advance through a microcatheter", 0.0, "N",
-            "model limit", _published("insertion_force_n", wire),
-            "the wire is not simulated inside a microcatheter")
+        # Rounded CPU reading. test_paired_advance_matches_the_sheet reruns the stroke.
+        row("insertion_force_n", "Force to advance through a microcatheter", .018, "N",
+            "simulation", _published("insertion_force_n", wire),
+            "mean bore drag on head-neck-cta, left internal carotid toward right anterior cerebral "
+            "artery, first 1 mm push in 50 ms (straight profile, coefficient 0.1, model parameter); "
+            "phenox reports mean insertion forces in an SL-10 (manufacturer data, KIF-0039B p. 10)")
     row("wall_friction", "Wall friction coefficient", WALL_FRICTION, "", "model parameter",
         _published("wall_friction", wire),
         "the middle of the measured range; the measurement is a catheter without a hydrophilic "

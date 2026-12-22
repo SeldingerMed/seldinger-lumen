@@ -483,10 +483,18 @@
   function frame(now) {
     const dt = Math.min(0.1, (now - last) / 1000); last = now;
     if (st.playing && frames.length) {
-      // 1x plays at simulation speed: one frame per recorded step of dt_s seconds
-      const stepTime = Number.isFinite(R.dt_s) && R.dt_s > 0 ? R.dt_s : 1 / 30;
-      st.acc += dt * st.speed / stepTime;
-      while (st.acc >= 1) { st.acc -= 1; st.frame++; if (st.frame >= frames.length) { st.frame = frames.length - 1; st.playing = false; break; } }
+      // Paired commands can stop mid-step. Use the destination frame's
+      // duration, including a zero-time stop. Legacy frames use the run's dt.
+      const interval = Number.isFinite(R.dt_s) && R.dt_s > 0 ? R.dt_s : 1 / 30;
+      st.acc += dt * st.speed;
+      while (st.frame + 1 < frames.length) {
+        const recorded = frames[st.frame + 1].dt_s;
+        const seconds = Number.isFinite(recorded) && recorded >= 0 ? recorded : interval;
+        if (st.acc < seconds) break;
+        st.acc -= seconds;
+        st.frame++;
+      }
+      if (st.frame === frames.length - 1) { st.acc = 0; st.playing = false; }
     }
     resize();
     const hasWire = setWire();
@@ -546,14 +554,15 @@
   if (R) {
     $("replay").style.display = "flex";
     $("scrub").max = frames.length - 1;
-    $("scrub").addEventListener("input", (e) => { st.frame = Number(e.target.value); st.playing = false; });
-    $("play").addEventListener("click", () => { if (st.frame >= frames.length - 1) st.frame = 0; st.playing = !st.playing; });
+    $("scrub").addEventListener("input", (e) => { st.frame = Number(e.target.value); st.acc = 0; st.playing = false; });
+    $("play").addEventListener("click", () => { if (st.frame >= frames.length - 1) { st.frame = 0; st.acc = 0; } st.playing = !st.playing; });
     $("speed").addEventListener("change", (e) => { st.speed = Number(e.target.value); });
     const o = R.outcome || {};
     $("outcome").textContent = o.reached ? `reached ${R.target || "the target"}` : `stopped ${o.left_mm ?? "?"} mm short`;
     if (wireFrames) $("wiredata").style.display = "flex";
     window.addEventListener("keydown", (e) => {
       if (e.code === "Space") { e.preventDefault(); $("play").click(); }
+      if (e.code === "ArrowRight" || e.code === "ArrowLeft") st.acc = 0;
       if (e.code === "ArrowRight") st.frame = Math.min(frames.length - 1, st.frame + 1);
       if (e.code === "ArrowLeft") st.frame = Math.max(0, st.frame - 1);
     });

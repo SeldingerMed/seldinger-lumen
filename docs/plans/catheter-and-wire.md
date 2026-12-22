@@ -95,7 +95,7 @@ As a crossing approaches a node, the shaft contribution fades to avoid
 counting the same load twice. A node on the plane owns that sample once. The radial reaction acts on
 the rim and, with opposite sign, on both wire nodes in proportion to their
 interpolation weights. Both rods receive it before the first body group
-moves. Neither opening applies axial friction. This is a model of threaded rods:
+moves. Both openings now apply axial friction along with the shaft. This is a model of threaded rods:
 a wire that loops back across an opening plane outside the bore is not a
 supported configuration. The environment rejects unresolved crossings.
 
@@ -164,3 +164,21 @@ wall cell and to the combined grid. It converts the largest cell load over
 the action with `lumen.wire_data.device_force_n`. The combined peak need not
 be the sum of the two peaks. These are vessel forces, not force to push the
 wire through the catheter.
+
+## Axial drag
+
+At each shaft and rim contact, track the same two material points back to
+before either hand moved. Compare their axial separation in the two
+local catheter frames, so rotating both rods together gives no slip. Sliding friction opposes that motion with magnitude equal to
+`bore_friction` times the normal load. Below 1 mm/s it rises linearly from
+zero (model parameter). The solver treats axial stiffness implicitly and
+uses the normal contact weights to distribute the reaction. A transverse
+force pair on the catheter segment balances the moment of the off-axis
+sliding force. There is no
+frictional torque about the axis.
+
+Sum signed resistance over contacts at the last force evaluation of each
+substep. Average those sums over the completed, equal-duration substeps,
+then convert to newtons with the same device factor as wall force. A stop
+before the first solve reports zero seconds and zero force. See the
+[wire data sheet](../WIRE_DATA.md#force-to-advance-the-wire) for the scan run.

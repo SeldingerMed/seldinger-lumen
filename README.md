@@ -132,7 +132,11 @@ for action in [[0.5, 0, 0, 0]] * 4 + [[0, 0, 0.5, 0]] * 4:
 ```
 
 Each device reports peak vessel overlap (`max_pen`, mm) and peak vessel wall
-force (`wall_force_n`, N) for that step. Omit `catheter` for the original
+force (`wall_force_n`, N) for that step. The wire also reports [signed drag
+inside the catheter](docs/WIRE_DATA.md#force-to-advance-the-wire)
+(`advance_force_n`, N). The friction coefficient defaults to 0.1, a model
+parameter. For free sliding, import `Catheter` from `lumen.catheter` and
+pass `catheter=Catheter(bore_friction=0)`. Omit `catheter` for the original
 two-control wire. See [the model and measured bend test](docs/plans/catheter-and-wire.md).
 
 ## Look at anatomy and runs
