@@ -51,7 +51,10 @@ At step 210 it reached **0.310411 mm**. The neighbouring wire centres were
 segment's axis. The largest in-span node distance at that step was only
 0.150921 mm. There was no contact sample at the crossing.
 
-The test clips the wire at the two opening planes. For this short, forward
+The kernel places the openings at the first and last catheter body centres.
+The test clips the wire at those planes and measures each crossing from
+that opening’s centre, even if another segment is closer. A wire base already
+inside the catheter has no entry crossing. For this short, forward
 span it bounds the distance along each piece by taking its two endpoint
 distances to the **same** catheter segment. Distance to a segment is convex
 along a line. Subdivision tightens the bound. The test also computes the

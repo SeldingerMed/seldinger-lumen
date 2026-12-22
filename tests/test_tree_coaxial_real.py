@@ -64,9 +64,13 @@ def _offsets(wire, cath):
     bounds = np.maximum(d[:-1], d[1:]).min(axis=1)
     # Separate the last (exit) chord from the rest of the shared span.
     before_exit = grid[1:] <= t[-2]
-    entry = d[0].min()  # first shared point, possibly the wire base
+    # At either opening measure from that rim's centre, even when a bend
+    # brings some other part of the catheter closer. A wire base already
+    # inside the bore has no proximal crossing.
+    entry = np.linalg.norm(points[0] - cath[0]) if proximal[0] <= 0 else d[0].min()
     interior = bounds[before_exit].max(initial=0.)
-    return entry, interior, bounds.max(), np.linalg.norm(points[-1] - cath[-1])
+    rim = np.linalg.norm(points[-1] - cath[-1]) if distal[-1] >= 0 else d[-1].min()
+    return entry, interior, bounds.max(), rim
 
 
 def test_lumen_check_catches_a_chord_cutting_across_a_bend():
@@ -84,6 +88,15 @@ def test_openings_clip_the_wire_without_hiding_entry_or_interior_errors():
     wire[0, 1] = 0.
     wire[2, 1] = 0.6
     assert _offsets(wire, cath)[1] == pytest.approx(0.6)
+
+
+def test_bent_catheter_does_not_hide_a_proximal_rim_crossing():
+    cath = np.array([[0., 0., 0.], [0.1, 0., 0.], [0.2, 0.4, 0.], [1., 0.4, 0.]])
+    wire = np.array([[-1., 0.4, 0.], [0., 0.4, 0.], [0.2, 0.4, 0.], [2., 0.4, 0.]])
+    # A later segment comes within 0.2 mm, but the entry radius is 0.4 mm.
+    for start in (wire, wire[1:], wire[[0, 2, 3]]):
+        assert _offsets(start, cath)[0] == pytest.approx(0.4)
+    assert _offsets(wire[2:], cath)[0] == pytest.approx(0.)
 
 
 @pytest.fixture(scope="module")
@@ -121,6 +134,7 @@ def test_wire_then_catheter_on_neck_cta(neck_run):
     assert entry.max() <= clearance
     assert interior.max() <= clearance
     assert bound[:4 * STEPS + 1].max() <= clearance
+    assert rim[:4 * STEPS + 1].max() <= clearance
     # An upper bound alone cannot prove a breach. Require the actual
     # wire/exit-plane intersection to account for every over-limit reading.
     over = bound > clearance
