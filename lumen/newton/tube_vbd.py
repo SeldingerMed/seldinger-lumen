@@ -164,8 +164,22 @@ class TubeVBDSolver(SolverVBD):
         if getattr(self, "_tube_enabled", False):
             self._tube_wall_load.zero_()      # holds this iteration's wall contact load
         if getattr(self, "_tree_enabled", False):
-            self._tree_wall_load.zero_()
+            self._tree_deposits.zero_()
 
+        # Deposit both sides before ANY colour solves. A reaction deposited
+        # after the receiving colour solved would be lost at the next zero_().
+        if getattr(self, "_coax_enabled", False):
+            wp.launch(
+                kernel=accumulate_coaxial_coupling,
+                dim=self._coax_gw_ids.size,
+                inputs=[self._coax_gw_ids, self._coax_gw_mask, state_in.body_q,
+                        self._coax_cath_ids, self._coax_n_cath,
+                        self._coax_n_cath_per_env, self._coax_n_assembly_per_env,
+                        self._coax_r_inner, self._coax_kappa, self._coax_d_hat,
+                        self._coax_two_way],
+                outputs=[self.body_forces, self.body_hessian_ll],
+                device=self.device,
+            )
         body_color_groups = model.body_color_groups
 
         # Gauss-Seidel-style per-color updates
@@ -288,19 +302,7 @@ class TubeVBDSolver(SolverVBD):
                             self._tree_mode,
                             self._tree_mu_along, self._tree_mu_across,
                             self._tree_gamma_fric, dt],
-                    outputs=[self.body_forces, self.body_hessian_ll, self._tree_wall_load],
-                    device=self.device,
-                )
-            if getattr(self, "_coax_enabled", False):
-                wp.launch(
-                    kernel=accumulate_coaxial_coupling,
-                    dim=color_group.size,
-                    inputs=[color_group, self._coax_gw_mask, state_in.body_q,
-                            self._coax_cath_ids, self._coax_n_cath,
-                            self._coax_n_cath_per_env, self._coax_n_assembly_per_env,
-                            self._coax_r_inner, self._coax_kappa, self._coax_d_hat,
-                            self._coax_two_way],
-                    outputs=[self.body_forces, self.body_hessian_ll],
+                    outputs=[self.body_forces, self.body_hessian_ll, self._tree_deposits],
                     device=self.device,
                 )
             wp.launch(
@@ -608,6 +610,7 @@ class TubeVBDSolver(SolverVBD):
         dev = self.device
         mask = _np.zeros(self.model.body_count, dtype=_np.int32)
         mask[_np.asarray(gw_body_ids, dtype=_np.int32)] = 1
+        self._coax_gw_ids = _wp.array(_np.asarray(gw_body_ids, _np.int32), dtype=_wp.int32, device=dev)
         self._coax_gw_mask = _wp.array(mask, dtype=_wp.int32, device=dev)
         self._coax_cath_ids = _wp.array(_np.asarray(cath_body_ids, _np.int32),
                                         dtype=_wp.int32, device=dev)
@@ -721,7 +724,7 @@ class TubeVBDSolver(SolverVBD):
                                     device=dev, n_envs=self._tree_n_envs * self._tree_n_edges)
         self._tree_R0 = self._tree_wall.r0_field
         self._tree_w = self._tree_wall.w_field
-        self._tree_wall_load = self._tree_wall.wall_load
+        self._tree_wall_load = self._tree_deposits = self._tree_wall.wall_load
         self._configure_wall_load_stats(
             self._tree_wall_load,
             self._tree_wall.cell_area_field,
@@ -761,7 +764,19 @@ class TubeVBDSolver(SolverVBD):
         self._tube_M = len(fa.points)
         self._tube_s_max = float(fa.length)
 
-    def set_actuation_rail(self, points) -> None:
+    def split_tree_loads(self, wire, catheter):
+        """Retain each rod's wall cells as well as the combined contact load."""
+        mask = self._tree_wire_mask.numpy().copy()
+        mask[wire] = 1
+        mask[catheter] = 2
+        self._tree_wire_mask.assign(mask)
+        self._tree_deposits = wp.zeros(3 * self._tree_wall_load.size, dtype=wp.float32, device=self.device)
+
+    def rod_loads(self):
+        """Converged wire and catheter grids for the latest solver substep."""
+        return self._tree_deposits.numpy().reshape(3, -1)[1:].copy()
+
+    def set_actuation_rail(self, points, *, catheter=False) -> None:
         """Replace the polyline the kinematic base is moved along (insertion + twist). The base
         is projected onto it at each actuation, so it may change between steps. Tree contact
         only: with single-tube contact the same arrays are the tube's centreline."""
@@ -771,14 +786,19 @@ class TubeVBDSolver(SolverVBD):
         from lumen.core.frame import CenterlineFrame
         fa = CenterlineFrame(_np.asarray(points, float))
         dev = self.device
-        self._tube_P = _wp.array(fa.points.astype(_np.float32), dtype=_wp.vec3, device=dev)
-        self._tube_Tg = _wp.array(fa.tangents.astype(_np.float32), dtype=_wp.vec3, device=dev)
-        self._tube_cum_s = _wp.array(fa.cum_s.astype(_np.float32), dtype=_wp.float32, device=dev)
-        self._tube_M = len(fa.points)
-        self._tube_s_max = float(fa.length)
+        rail = (_wp.array(fa.points.astype(_np.float32), dtype=_wp.vec3, device=dev),
+                _wp.array(fa.tangents.astype(_np.float32), dtype=_wp.vec3, device=dev),
+                _wp.array(fa.cum_s.astype(_np.float32), dtype=_wp.float32, device=dev),
+                len(fa.points), float(fa.length))
+        if catheter:
+            self._cath_rail = rail
+        else:
+            self._tube_P, self._tube_Tg, self._tube_cum_s, self._tube_M, self._tube_s_max = rail
 
     def step(self, state_in, state_out, control, contacts, dt):
         super().step(state_in, state_out, control, contacts, dt)
+        if getattr(self, "_tree_enabled", False) and self._tree_deposits is not self._tree_wall_load:
+            wp.copy(self._tree_wall_load, self._tree_deposits, count=self._tree_wall_load.size)
         self._record_wall_load_stats(dt)
         # staggered HGO co-sim: relax the shared-R wall to the contact load it just saw
         if getattr(self, "_tube_enabled", False) and self._tube_deformable:

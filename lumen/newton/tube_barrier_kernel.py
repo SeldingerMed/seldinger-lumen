@@ -76,7 +76,41 @@ def accumulate_coaxial_coupling(
     c1 = wp.transform_get_translation(body_q[cath_ids[cath0 + 1]])
     cn = wp.transform_get_translation(body_q[cath_ids[cathN - 1]])
     cm = wp.transform_get_translation(body_q[cath_ids[cathN - 2]])
-    if wp.dot(p - c0, c1 - c0) < 0.0 or wp.dot(p - cn, cn - cm) > 0.0:
+    # One sample for every crossing, not just the first or last. A wire
+    # node exactly in the plane owns the sample instead of either edge.
+    # Rods occupy consecutive ids within each assembly.
+    on_plane = int(0)
+    for end in range(2):
+        center = c0 if end == 0 else cn
+        axis = wp.normalize(c1 - c0) if end == 0 else wp.normalize(cn - cm)
+        rim_id = cath_ids[cath0] if end == 0 else cath_ids[cathN - 1]
+        z = wp.dot(p - center, axis)
+        other = bid
+        if (bid + 1) < (env + 1) * n_assembly_per_env and gw_mask[bid + 1] != 0:
+            other = bid + 1
+        q = wp.transform_get_translation(body_q[other])
+        zq = wp.dot(q - center, axis)
+        if z == 0.0 or z * zq < 0.0:
+            weight = float(0.0)
+            if z == 0.0:
+                on_plane = 1
+            else:
+                weight = z / (z - zq)
+            delta = p - center + weight * (q - p)
+            offset = delta - wp.dot(delta, axis) * axis
+            dist = wp.length(offset)
+            if dist > r_inner - d_hat:
+                normal = wp.normalize(offset)
+                reaction = (kappa * (dist - (r_inner - d_hat))) * normal
+                block = kappa * wp.outer(normal, normal)
+                wp.atomic_add(body_forces, bid, -(1.0 - weight) * reaction)
+                wp.atomic_add(body_forces, other, -weight * reaction)
+                wp.atomic_add(body_hessian_ll, bid, (1.0 - weight) * block)
+                wp.atomic_add(body_hessian_ll, other, weight * block)
+                if two_way == 1:
+                    wp.atomic_add(body_forces, rim_id, reaction)
+                    wp.atomic_add(body_hessian_ll, rim_id, block)
+    if on_plane == 1 or wp.dot(p - c0, c1 - c0) < 0.0 or wp.dot(p - cn, cn - cm) > 0.0:
         return
     a = wp.transform_get_translation(body_q[cath_ids[bk]])
     b = wp.transform_get_translation(body_q[cath_ids[bk + 1]])
@@ -89,8 +123,8 @@ def accumulate_coaxial_coupling(
     if dwall < d_hat:
         bp = -kappa * (d_hat - dwall)            # compliant barrier, pulls inward (bp<0, er outward)
         f = bp * er
-        body_forces[bid] = body_forces[bid] + f
-        body_hessian_ll[bid] = body_hessian_ll[bid] + kappa * wp.outer(er, er)
+        wp.atomic_add(body_forces, bid, f)
+        wp.atomic_add(body_hessian_ll, bid, kappa * wp.outer(er, er))
         if two_way == 1:                         # catheter feels -f, split by the barycentric u,
             ca = cath_ids[bk]                    # WITH the Hessian (implicit, else it overshoots)
             cb = cath_ids[bk + 1]
@@ -380,6 +414,12 @@ def accumulate_tree_barrier(
         body_forces[bid] = body_forces[bid] + bp * er
         body_hessian_ll[bid] = body_hessian_ll[bid] + bpp * wp.outer(er, er)
         fn = -bp
+        # Paired navigation appends two grids of the same shape: mask
+        # 1 is wire, 2 catheter. Keep the combined grid for the wall solve.
+        cells = R0_grid.shape[0]
+        if wall_load.shape[0] == 3 * cells:
+            owner = 2 if wire_mask[bid] == 2 else 1
+            wp.atomic_add(wall_load, owner * cells + cell, fn)
         wp.atomic_add(wall_load, cell, fn)
         if mu_across > 0.0 or mu_along > 0.0:
             v_lin = wp.spatial_top(body_qd[bid])         # linear velocity, as above

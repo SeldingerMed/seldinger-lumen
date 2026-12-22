@@ -398,7 +398,7 @@ class NewtonGuidewireSim:
         for sac in self.aneurysm_sacs:
             sac.reset()
 
-    def _actuate(self, base_ids, ins_arr, tw_arr, insertion, twist, n):
+    def _actuate(self, base_ids, ins_arr, tw_arr, insertion, twist, n, rail=None):
         """Centerline-following insertion/twist of `n` kinematic bases (one per env, or
         the single catheter base). Scalars broadcast; arrays are per-env RL actions."""
         ins = np.broadcast_to(np.asarray(insertion, np.float32), (n,))
@@ -408,9 +408,10 @@ class NewtonGuidewireSim:
         ins_arr.assign(np.ascontiguousarray(ins))
         tw_arr.assign(np.ascontiguousarray(tw))
         sv = self.solver
+        if rail is None:
+            rail = (sv._tube_P, sv._tube_Tg, sv._tube_cum_s, sv._tube_M, sv._tube_s_max)
         wp.launch(actuate_bases, dim=n,
-                  inputs=[base_ids, ins_arr, tw_arr,
-                          sv._tube_P, sv._tube_Tg, sv._tube_cum_s, sv._tube_M, sv._tube_s_max],
+                  inputs=[base_ids, ins_arr, tw_arr, *rail],
                   outputs=[self.state_0.body_q], device=self.device)
 
     def _actuate_base(self, insertion, twist):
@@ -419,7 +420,7 @@ class NewtonGuidewireSim:
 
     def _actuate_catheter(self, insertion, twist):
         self._actuate(self._cath_base_ids, self._cath_ins_arr, self._cath_tw_arr,
-                      insertion, twist, self.n_envs)
+                      insertion, twist, self.n_envs, getattr(self.solver, "_cath_rail", None))
 
     def step(self, dt: float = 2.5e-2, substeps: int = 5,
              insertion: float | np.ndarray = 0.0, twist: float | np.ndarray = 0.0,

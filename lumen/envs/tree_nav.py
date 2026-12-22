@@ -25,6 +25,7 @@ from lumen.envs.nav_gym import (
     validate_action_scale,
     validate_boolean,
 )
+from lumen.envs.paired_tree import PairedDrive
 from lumen.hardware import detect_device
 from lumen.wire_data import device_force_n
 
@@ -147,6 +148,7 @@ def pick_wire(tree: VascularTree, route: list[int]) -> str:
 
 
 class TreeNavEnv:
+    _pair = None
     _hub_turn = 0.0            # radians the hand has turned the wire since reset (per instance)
 
     def __init__(self, asset, target_node=None, target_frac=1.0, max_insertion=2.0,
@@ -161,7 +163,7 @@ class TreeNavEnv:
                  vbd_iterations: int | None = None, aim_tip: bool = False,
                  start_node: str | None = None, wire: str = "micro",
                  bend_stiffness: float | None = None, grip_strain: float | None = 0.02,
-                 wall_friction: float = WALL_FRICTION):
+                 wall_friction: float = WALL_FRICTION, *, catheter=None, n_envs=1):
         """``density`` is the wire's mass per cubic millimetre in the solver's units (None
         gives 1e-2, see below). ``feed_stop_pen_mm`` stops feeding, for the rest of a step,
         once any part of the wire presses that far into the wall. The pushed end is driven
@@ -245,6 +247,8 @@ class TreeNavEnv:
             terminate_on_unsafe,
             "terminate_on_unsafe",
         )
+        if n_envs != 1:
+            raise NotImplementedError("batched TreeNavEnv navigation is not supported")
         self.asset = asset
         # the wire enters at start_node (default: the asset's spawn); that end is open
         self.start_node = asset.device_spawn.node_id if start_node is None else str(start_node)
@@ -362,8 +366,10 @@ class TreeNavEnv:
         if not np.isfinite(self.device_radius_mm) or self.device_radius_mm <= 0.0:
             raise ValueError("device_radius_mm must be finite and positive")
         if _HAS_GYM:
-            self.action_space = spaces.Box(-1.0, 1.0, (2,), np.float32)
+            self.action_space = spaces.Box(-1.0, 1.0, (4 if catheter is not None else 2,), np.float32)
             self.observation_space = spaces.Box(-np.inf, np.inf, (5,), np.float32)
+        if catheter is not None:
+            self._pair = PairedDrive(self, catheter, WIRE_SEG_MM)
         self.reset()
 
     def _route_seed(self, s_nodes: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -520,16 +526,18 @@ class TreeNavEnv:
             pts[n - k - 1 + j, 2] = pts[n - k - 1, 2] + j * sp * np.cos(np.radians(deg))
         return pts
 
-    def _hand_strain(self) -> float:
+    def _hand_strain(self, *, catheter=False) -> float:
         """Axial strain of the wire next to the hand: the mean gap, along the segment, between
         the end of one segment and the start of the next over the first joints beyond the
         held end (positive stretched, negative compressed), over the segment length. The
         joint at the held end itself is left out: that end is placed along its rail, not
         solved, so its joint carries the rail's angle as well as the load."""
-        pos = np.asarray(self.sim.body_positions(), float)
+        sim = self.sim
+        pos = np.asarray(sim.catheter_positions() if catheter else sim.body_positions(), float)
         if len(pos) < 3:
             return 0.0
-        q = np.asarray(self.sim.body_quaternions(), float)[:, :4]
+        quat = sim.state_0.body_q.numpy()[sim.cath_bodies, 3:7] if catheter else sim.body_quaternions()
+        q = np.asarray(quat, float)[:, :4]
         u, w = q[:, :3], q[:, 3:4]
         z = np.array([0.0, 0.0, 1.0])
         axis = z + 2.0 * np.cross(u, np.cross(u, z) + w * z)    # each segment's axis (local z)
@@ -563,27 +571,29 @@ class TreeNavEnv:
                 best = (float(R[k]), float(min(at, self.L)))
         return best
 
-    def _contain(self) -> float:
+    def _contain(self, *, catheter=False) -> float:
         """Deepest wall penetration of the wire, after putting back any node that went more than
         `contain_tol_mm` through the wall. The wall barrier is a soft penalty with a finite
         step: a hard push (a caught, compressed wire) can carry a node through it, and once a
         node is on the far side the barrier no longer holds it. A vessel wall does not let a
         wire through, so such a node is moved back to the wall and stopped there."""
         sim = self.sim
-        pos = np.asarray(sim.body_positions(), float)
+        pos = np.asarray(sim.catheter_positions() if catheter else sim.body_positions(), float)
+        radius = sim.catheter_radius if catheter else self.device_radius_mm
         if not np.isfinite(pos).all():          # blown up: step() ends the episode as diverged
             return 0.0
         worst, moved = 0.0, {}
         for i, p in enumerate(pos):
             pr = self.tree.project(p)
-            pen = float(pr.r + self.device_radius_mm - pr.R)
+            pen = float(pr.r + radius - pr.R)
             if not np.isfinite(pen):
                 continue
             worst = max(worst, pen)
             if i > 0 and self.contain_tol_mm is not None and pen > self.contain_tol_mm:
                 moved[i] = (pen, np.asarray(pr.e_r, float))
         if moved:
-            ids = [sim.bodies[i] for i in moved]
+            bodies = sim.cath_bodies if catheter else sim.bodies
+            ids = [bodies[i] for i in moved]
             q = sim.state_0.body_q.numpy()
             prev = getattr(sim.solver, "body_q_prev", None)    # absent before the first step
             qp = None if prev is None else prev.numpy()
@@ -611,7 +621,11 @@ class TreeNavEnv:
     def reset(self, *, seed=None, options=None):           # seed accepted for the Gym contract
         from lumen.newton.sim import NewtonGuidewireSim
         if getattr(self, "sim", None) is None:
-            seed = self._device_points(n=self.wire_nodes)
+            if self._pair is None:
+                seed = self._device_points(n=self.wire_nodes)
+                extra = {}
+            else:
+                seed, extra = self._pair.seed(self)
             # the base follows the WHOLE route polyline so insertion can push past the
             # junction into the target branch (not just up the trunk).
             self.sim = NewtonGuidewireSim(np.asarray(self.route_frame.points), self.R,
@@ -627,8 +641,11 @@ class TreeNavEnv:
                                           bend_stiffness=self.bend_stiffness,
                                           bend_grade=self.bend_grade,
                                           mu_along=self.wall_friction,
-                                          mu_across=self.wall_friction)
-            self._settle()
+                                          mu_across=self.wall_friction, **extra)
+            if self._pair is None:
+                self._settle()
+            else:
+                self._pair.seat(self)
         self.sim.reset()
         self.steps = 0
         self._wall_load_impulse = 0.0
@@ -643,6 +660,8 @@ class TreeNavEnv:
         self._tip_s_age = 0
         self._step_pen = 0.0
         self._feed = 0.0
+        if self._pair is not None:
+            self._pair.reset(self)
         self._prev = abs(self._tip_s - self.target_s)
         return self._obs(self._features()), {}
 
@@ -779,6 +798,8 @@ class TreeNavEnv:
             "success": False, "diverged": True, "off_route": True}
 
     def step(self, action):
+        if self._pair is not None:
+            return self._pair.step(self, action)
         a, twist = self._parse_action(action)
         insertion, turn = a * self.max_insertion, twist * self.max_twist
         split = None
@@ -853,6 +874,9 @@ class TreeNavEnv:
         if self.feed_stop_pen_mm is not None:
             self._step_pen = max(self._step_pen, self._contain())
             self._record_base_path()
+        return self._finish_step(twist, split)
+
+    def _finish_step(self, twist, split):
         # route progress: tracked step to step, so a reading that jumped further on than the
         # tip can travel since it was last seen in the route went through a wall. A reading
         # behind the last place is believed however far back: the tip is inside a route

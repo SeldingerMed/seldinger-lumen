@@ -1,0 +1,211 @@
+"""Two independently driven rods on a vascular tree. All dimensions are test parameters."""
+import numpy as np
+import pytest
+
+wp = pytest.importorskip("warp")
+pytest.importorskip("newton")
+
+from lumen.newton.tube_barrier_kernel import accumulate_coaxial_coupling
+
+
+@pytest.mark.parametrize("end", [0, 1])
+@pytest.mark.parametrize("z", [[-1., 1.], [1., -1.], [-1., 0., 1.]])
+def test_opening_reaction(end, z):
+    # Outside node at x=.8, inside node on axis, offset .4 at the plane.
+    # One contact even with an explicit middle node. All forces are transverse.
+    n = len(z)
+    pose = np.zeros((n + 2, 7), np.float32)
+    pose[:, 6] = 1
+    pose[:n, 2] = np.asarray(z) + 4 * end
+    pose[:n, 0] = .4 + (2 * end - 1) * .4 * np.asarray(z)
+    pose[-1, 2] = 4
+    with wp.ScopedDevice("cpu"):
+        forces = wp.zeros(n + 2, dtype=wp.vec3)
+        wp.launch(accumulate_coaxial_coupling, dim=n, inputs=[
+            wp.array(np.arange(n), dtype=wp.int32),
+            wp.array([1] * n + [0, 0], dtype=wp.int32), wp.array(pose, dtype=wp.transform),
+            wp.array([n, n + 1], dtype=wp.int32), 2, 2, n + 2, .3, 100., .1, 1,
+        ], outputs=[forces, wp.zeros(n + 2, dtype=wp.mat33)])
+    f = forces.numpy()
+    np.testing.assert_allclose(f.sum(axis=0), 0, atol=1e-5)
+    np.testing.assert_allclose(f[:, 1:], 0, atol=1e-6)
+    assert f[n + end, 0] == pytest.approx(20.)
+    np.testing.assert_allclose(f[:n, 0], [-10., -10.] if n == 2 else [0., -20., 0.], atol=1e-5)
+
+
+@pytest.mark.parametrize("wire, cath", [(1.7, 0.), (0., 1.25), (1.7, 1.25)])
+def test_wall_cells_split_by_rod(wire, cath):
+    from lumen.assets.procedural import straight_tube
+    from lumen.core.tree import VascularTree
+    from lumen.newton.sim import NewtonGuidewireSim
+
+    # Coincident wall cells, same model clearance .1 mm, .2 mm inside the band.
+    # Disable bore contact here so all nodes stay at the prescribed offset
+    # for the first (only) VBD iteration of this load measurement.
+    axis = np.array([[0., 0., 0.], [0., 0., 80.]])
+    points = np.array([[0., 0., z] for z in range(10, 22, 2)])
+    sim = NewtonGuidewireSim(axis, 2., points + [wire, 0., 0.],
+                             tree=VascularTree(straight_tube(80.)), device="cpu",
+                             catheter_points=points + [cath, 0., 0.],
+                             couple_coaxial=False, vbd_iterations=1)
+    sim.solver.split_tree_loads(sim.bodies, sim.cath_bodies)
+    sim.step(dt=.0025, substeps=1)
+    grids = sim.solver.rod_loads()
+    np.testing.assert_allclose(grids.sum(axis=0), sim.wall_load_grid(), rtol=1e-6)
+    np.testing.assert_allclose(grids.sum(axis=1), np.array([wire > 0, cath > 0]) * 2000., rtol=1e-5)
+
+
+def _straight(**kwargs):
+    from lumen.assets.procedural import straight_tube
+    from lumen.envs.tree_nav import TreeNavEnv
+    return TreeNavEnv(straight_tube(), catheter="straight", device="cpu", wire_nodes=10,
+                      tip_deg=0., settle_steps=0, **kwargs)
+
+
+def test_independent_controls_reset_and_guide_stop():
+    env = _straight()
+    if hasattr(env, "action_space"):
+        assert env.action_space.shape == (4,)
+    sim = env.sim
+    initial = sim.state_0.body_q.numpy().copy()
+    for bad in ([0, 0], [0, 0, 0, np.nan], [0, 2, 0, 0], [[0, 0], [0, 0]]):
+        with pytest.raises(ValueError, match="four finite"):
+            env.step(bad)
+    for turn, moving, held in [([0, .3, 0, 0], sim.bases, sim.cath_bases),
+                               ([0, 0, 0, -.3], sim.cath_bases, sim.bases)]:
+        env.reset()
+        info = env.step(turn)[-1]
+        q = sim.state_0.body_q.numpy()
+        np.testing.assert_array_equal(q[held], initial[held])
+        assert np.linalg.norm(q[moving, 3:] - initial[moving, 3:]) > .1
+        assert info["wire"]["hub_turn"] == pytest.approx(turn[1])
+        assert info["catheter"]["hub_turn"] == pytest.approx(turn[3])
+    env.reset()
+    np.testing.assert_array_equal(sim.state_0.body_q.numpy(), initial)
+    for _ in range(4):
+        info = env.step([0, 0, 1, 0])[-1]
+        assert not info.get("diverged") and not info["unsafe"]
+        assert sim.catheter_positions()[-1, 2] < sim.body_positions()[-1, 2]
+    assert sim.catheter_positions()[-1, 2] > initial[sim.cath_bodies[-1], 2] + 1.
+    assert abs(sim.body_positions()[-1, 2] - initial[sim.bodies[-1], 2]) < .1
+
+
+def test_bad_pair_before_solver_construction():
+    from lumen.assets.procedural import straight_tube
+    from lumen.envs.tree_nav import TreeNavEnv
+    with pytest.raises(NotImplementedError, match="batched"):
+        _straight(n_envs=2)
+    with pytest.raises(ValueError, match="inner radius"):
+        _straight(device_radius_mm=.5)
+    with pytest.raises(ValueError, match="at least"):
+        TreeNavEnv(straight_tube(length=10.), catheter="straight")
+
+
+def test_rails_do_not_steer_the_other_hand():
+    sim = _straight().sim
+    origin = sim.body_positions()[0]
+    c0 = sim.catheter_positions()[0]
+    sim.solver.set_actuation_rail([origin, origin + [1., 0., 0.]])
+    sim.solver.set_actuation_rail([c0, c0 + [0., 1., 0.]], catheter=True)
+    sim.step(dt=.0025, substeps=1, insertion=.1, insertion_cath=.1)
+    np.testing.assert_allclose(sim.body_positions()[0] - origin, [.1, 0., 0.], atol=1e-6)
+    np.testing.assert_allclose(sim.catheter_positions()[0] - c0, [0., .1, 0.], atol=1e-6)
+
+
+def test_neck_arch_follow():
+    from lumen import cases
+    from test_tree_coaxial_real import _offsets
+
+    env = cases.make_env("head-neck-cta", "left common carotid artery", device="cpu",
+                         guide_radius_mm=None, wire="micro", catheter="straight")
+    sim = env.sim
+    start = sim.catheter_positions()[-1]
+    wire, cath = [], []
+    for action in [[.5, 0, 0, 0]] * 4 + [[0, 0, .5, 0]] * 4:
+        info = env.step(action)[-1]
+        assert not info.get("diverged") and not info["unsafe"], info
+        for key in ("wire", "catheter"):
+            assert 0 <= info[key]["max_pen"] <= .3
+        w = sim.body_positions().astype(float)
+        c = sim.catheter_positions().astype(float)
+        assert max(_offsets(w, c)) <= .3
+        wire.append(w[-1])
+        cath.append(c[-1])
+    assert np.linalg.norm(wire[3] - wire[0]) > 1.
+    assert np.linalg.norm(cath[-1] - cath[3]) > 2.
+    assert np.linalg.norm(cath[3] - start) < .5
+    assert np.max(np.linalg.norm(np.array(wire[4:]) - wire[3], axis=1)) < .5
+    # The catheter turns on this scan, not just a straight slide.
+    links = np.diff(c, axis=0)
+    directions = links / np.linalg.norm(links, axis=1)[:, None]
+    assert (directions @ directions.T).min() < np.cos(np.deg2rad(15.))
+
+
+def test_pull_back_inside_and_reemerge():
+    env = _straight()
+    sim = env.sim
+    for action, count, expected in [([0, 0, .5, 0], 5, 1), ([-.5, 0, 0, 0], 4, -1),
+                                    ([.5, 0, 0, 0], 4, 1)]:
+        for _ in range(count):
+            info = env.step(action)[-1]
+            assert not info["unsafe"] and not info.get("diverged")
+        diff = sim.body_positions()[-1] - sim.catheter_positions()[-1]
+        assert expected * diff[2] > 1.
+        assert np.linalg.norm(diff[:2]) <= .3
+    before = sim.catheter_positions()[-1, 2]
+    for _ in range(2):
+        assert not env.step([0, 0, -.5, 0])[-1]["unsafe"]
+    assert sim.catheter_positions()[-1, 2] < before - 1.
+
+
+@pytest.mark.parametrize("i", [0, 1])
+def test_slip_and_feed_stop_are_independent(monkeypatch, i):
+    env = _straight()
+    sim = env.sim
+    monkeypatch.setattr(env, "_hand_strain", lambda *, catheter: -.1 if catheter == bool(i) else 0.)
+    start = sim.state_0.body_q.numpy().copy()
+    env.step([.2, 0, .2, 0])
+    q = sim.state_0.body_q.numpy()
+    assert q[env._pair.ids[i][0], 2] == start[env._pair.ids[i][0], 2]
+    assert q[env._pair.ids[1-i][0], 2] > start[env._pair.ids[1-i][0], 2]
+    env.reset()
+    monkeypatch.setattr(env, "_contain", lambda *, catheter=False: .25 if catheter == bool(i) else 0.)
+    info = env.step([.2, .2, .2, .2])[-1]
+    assert info[("wire", "catheter")[i]]["hub_turn"] == 0.
+    assert info[("wire", "catheter")[1-i]]["hub_turn"] == pytest.approx(.2)
+
+
+def test_wire_support_stop():
+    env = _straight()
+    sim = env.sim
+    env._route_s = lambda *a, **kw: env._support_gap
+    start = sim.body_positions()[0]
+    env.step([.5, 0, 0, 0])
+    np.testing.assert_array_equal(sim.body_positions()[0], start)
+
+
+@pytest.mark.parametrize("i", [0, 1])
+def test_breach_preserved_if_corrected_or_unresolvable(i):
+    env = _straight(terminate_on_unsafe=True)
+    sim = env.sim
+    pose = sim.state_0.body_q.numpy()
+    radius = (sim.device_radius, sim.catheter_radius)[i]
+    pose[env._pair.ids[i][-1], 0] = 2. - radius + .5
+    sim.state_0.body_q.assign(pose)
+    _, _, terminated, _, info = env.step([0, 0, 0, 0])
+    assert terminated and info["unsafe"] and not info["safe_success"]
+    assert info[("wire", "catheter")[i]]["max_pen"] >= .499
+    assert sim.state_0.body_q.numpy()[env._pair.ids[i][-1], 0] <= 2. - radius + .001
+
+
+def test_per_rod_wall_force_is_peak_cell_newtons():
+    from lumen.wire_data import device_force_n
+    env = _straight(vbd_iterations=1)
+    sim = env.sim
+    pose = sim.state_0.body_q.numpy()
+    pose[sim.bodies[-1], 0] = 1.75  # just inside the vessel wall
+    sim.state_0.body_q.assign(pose)
+    info = env.step([0, 0, 0, 0])[-1]
+    assert info["wire"]["wall_force_n"] == pytest.approx(device_force_n(info["wall_load_max"]))
+    assert info["wire"]["wall_force_n"] > 0
+    assert info["catheter"]["wall_force_n"] == 0
