@@ -171,13 +171,27 @@ def test_the_cli_prints_the_sheet(capsys):
     assert "Tip buckling load" in out and "in range" in out and "OUT of range" in out
     main(["wires", "--json"])
     sheets = json.loads(capsys.readouterr().out)
-    assert [s["wire"] for s in sheets] == sorted(WIRES)
+    from lumen.catheter import CATHETERS
+    from lumen.wire_data import catheter_sheet
+
+    assert sheets == ([wire_sheet(w) for w in sorted(WIRES)] +
+                      [catheter_sheet(c) for c in sorted(CATHETERS)])
+    main(["wires"])
+    text = capsys.readouterr().out
+    assert "GC595ST" in text and "21000BZY00720000" in text and "10.1299/jbse.17-00181" in text
+    assert "published: none found" in text and "1.0625" in text
+    assert "in range" not in text.split("Lumen catheter", 1)[1]
+    for name in CATHETERS:
+        main(["wires", name])
+        assert capsys.readouterr().out.strip() == format_sheet(catheter_sheet(name))
+        main(["wires", name, "--json"])
+        assert json.loads(capsys.readouterr().out) == [catheter_sheet(name)]
     assert format_sheet(wire_sheet("micro")).startswith("Lumen wire 'micro'")
 
 
 # -- the simulated wire buckles where the formula on the sheet says it does --------------------
 
-def _buckles(load_solver, nseg, k, steps):
+def _buckles(load_solver, nseg, k, steps, catheter=None):
     pytest.importorskip("warp")
     pytest.importorskip("newton")
     import warp as wp
@@ -188,9 +202,17 @@ def _buckles(load_solver, nseg, k, steps):
     z = np.arange(nseg + 1) * SEGMENT_MM
     pts = np.stack([np.zeros_like(z), np.zeros_like(z), z], axis=1)
     vessel = np.stack([np.zeros(40), np.zeros(40), np.linspace(-20.0, z[-1] + 40.0, 40)], axis=1)
+    # Load the outer rod in isolation: no support from the wire or wall.
+    options: dict = {} if catheter is None else dict(
+        catheter_points=pts, catheter_radius=catheter.outer_radius_mm,
+        catheter_inner_radius=catheter.inner_radius_mm,
+        catheter_bend_stiffness=catheter.bend_stiffness,
+        catheter_stretch_stiffness=catheter.stretch_stiffness, couple_coaxial=False)
     sim = NewtonGuidewireSim(vessel, 60.0, pts, radius=WIRES["micro"][0], bend_stiffness=k,
-                             vbd_iterations=2 * (nseg + 1), device="cpu")
-    ids = wp.array([int(sim.bodies[-1])], dtype=wp.int32, device=sim.device)
+                             vbd_iterations=2 * (nseg + 1), device="cpu", **options)
+    rods = sim.bodies if catheter is None else sim.cath_bodies
+    positions = sim.body_positions if catheter is None else sim.catheter_positions
+    ids = wp.array([int(rods[-1])], dtype=wp.int32, device=sim.device)
     # axial compression on the tip, with a sideways nudge of 0.1 % to pick the buckling plane
     force = wp.array([[1e-3 * load_solver, 0.0, -load_solver]], dtype=wp.vec3, device=sim.device)
     solver_step = sim.solver.step
@@ -203,7 +225,8 @@ def _buckles(load_solver, nseg, k, steps):
     sim.solver.step = step
     for _ in range(steps):
         sim.step(dt=0.02, substeps=4)
-        tip = np.asarray(sim.body_positions(), float)[-1]
+        tip = np.asarray(positions(), float)[-1]
+        assert np.isfinite(tip).all()
         if math.hypot(tip[0], tip[1]) > 1.0:
             return True
     return False
@@ -230,3 +253,103 @@ def test_paired_advance_matches_the_sheet():
     measured = _row(wire_sheet("micro"), "insertion_force_n")["lumen"]
     assert measured == .018
     assert info["wire"]["advance_force_n"] == pytest.approx(measured, abs=.0005)
+
+
+@pytest.mark.parametrize("name,wire,od,bore,ei", [
+    ("chaperon-5f", "0.035", 1.68, 1.50, 6.0),
+    ("sl-10", "micro", .56, .42, 1.0625),
+])
+def test_named_catheter_reaches_the_outer_rod(name, wire, od, bore, ei):
+    pytest.importorskip("newton")
+    from lumen.assets.procedural import straight_tube
+    from lumen.envs.tree_nav import TreeNavEnv
+
+    env = TreeNavEnv(straight_tube(), wire=wire, catheter=name, device="cpu")
+    env.reset()
+    sim = env.sim
+    assert sim.catheter_radius == od / 2
+    assert sim.solver._bore_mu == .1
+    assert sim.solver.bore_clearance == pytest.approx(bore / 2 - WIRES[wire][0])
+    assert sim.solver.bore_clearance > 0
+    m = sim.model
+    joints = np.isin(m.joint_child.numpy(), sim.cath_bodies)
+    assert joints.sum() == len(sim.cath_bodies) - 1 > 0
+    angular = m.joint_qd_start.numpy()[:m.joint_count][joints] + 1
+    assert m.joint_target_ke.numpy()[angular] * SEGMENT_MM * DEVICE_FORCE_N == pytest.approx(ei)
+    info = env.step([.1, 0., 0., 0.])[-1]
+    assert not info["unsafe"] and not info.get("diverged") and not info.get("bore_conflict")
+
+
+def test_catheter_fit_and_clearance_message():
+    from lumen.assets.procedural import straight_tube
+    from lumen.catheter import CATHETERS
+    from lumen.envs.tree_nav import TreeNavEnv
+
+    guide, micro = CATHETERS["chaperon-5f"], CATHETERS["sl-10"]
+    # Include the wider, unmodelled proximal shaft (Stryker Japan, 21000BZY00720000).
+    assert micro.outer_radius_mm < .79 / 2 < guide.inner_radius_mm
+    with pytest.raises(ValueError, match=r"wire.*0\.9 mm.*0\.42 mm"):
+        TreeNavEnv(straight_tube(), wire="0.035", catheter="sl-10", device="cpu")
+    with pytest.raises(ValueError, match="inner radius"):
+        TreeNavEnv(straight_tube(), device_radius_mm=.21, catheter="sl-10", device="cpu")
+    with pytest.raises(ValueError, match="catheter must be"):
+        TreeNavEnv(straight_tube(), catheter="missing", device="cpu")
+
+
+def test_catheter_sheets_separate_specs_from_assumptions():
+    from lumen.catheter import CATHETERS
+    from lumen.wire_data import catheter_sheet
+
+    for name, p in CATHETERS.items():
+        s = catheter_sheet(name)
+        assert s["catheter"] == name
+        for key, value in [("outer_diameter_mm", p.outer_radius_mm * 2),
+                           ("inner_diameter_mm", p.inner_radius_mm * 2),
+                           ("distal_ei_nmm2", flexural_rigidity_nmm2(p.bend_stiffness)),
+                           ("bore_friction", p.bore_friction)]:
+            row = _row(s, key)
+            assert row["lumen"] == value
+            if key.endswith("diameter_mm") and name != "straight":
+                assert row["basis"] == "manufacturer data"
+                source = s["sources"][row["published"][0]["source"]]
+                assert ("GC595ST" if name == "chaperon-5f" else "21000BZY00720000") in source
+                assert row["published"][0]["value"] == value
+            elif key == "distal_ei_nmm2" and name == "sl-10":
+                assert row["lumen"] == pytest.approx(.425 * 2.5)
+                assert "derived" in row["basis"] and "uniform" in row["label"]
+                assert "10.1299/jbse.17-00181" in s["sources"][row["published"][0]["source"]]
+            else:
+                assert row["basis"] == "model parameter" and row["published"] == []
+                assert row["within_published_range"] is None
+    with pytest.raises(ValueError, match="unknown catheter"):
+        catheter_sheet("missing")
+
+
+@pytest.mark.parametrize("name", ["chaperon-5f", "sl-10"])
+def test_simulated_catheter_buckles_at_the_sheet_load(name):
+    from lumen.catheter import CATHETERS
+    from lumen.wire_data import catheter_sheet
+
+    ei = _row(catheter_sheet(name), "distal_ei_nmm2")["lumen"]
+    euler = tip_buckling_load_n(ei, free_mm=10.) / DEVICE_FORCE_N
+    p = CATHETERS[name]
+    assert not _buckles(.7 * euler, 6, WIRES["micro"][1], steps=400, catheter=p)
+    assert _buckles(1.6 * euler, 6, WIRES["micro"][1], steps=1500, catheter=p)
+
+
+def test_auto_wire_respects_the_catheter_bore():
+    pytest.importorskip("newton")
+    from lumen.assets.procedural import straight_tube
+    from lumen.catheter import CATHETERS
+    from lumen.envs.tree_nav import TreeNavEnv
+
+    def auto(catheter, **kwargs):
+        return TreeNavEnv(straight_tube(60., 4.), wire="auto", catheter=catheter,
+                          device="cpu", **kwargs)
+
+    assert auto(None).wire == auto("chaperon-5f").wire == "0.035"
+    for catheter in ("sl-10", CATHETERS["sl-10"]):
+        env = auto(catheter)
+        assert env.wire == "micro" and env.device_radius_mm == WIRES["micro"][0]
+    with pytest.raises(ValueError, match="inner radius"):
+        auto("sl-10", device_radius_mm=.45)

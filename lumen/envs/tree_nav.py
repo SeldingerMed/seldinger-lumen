@@ -27,7 +27,7 @@ from lumen.envs.nav_gym import (
 )
 from lumen.envs.paired_tree import PairedDrive
 from lumen.hardware import detect_device
-from lumen.wire_data import SEGMENT_MM as WIRE_SEG_MM, device_force_n
+from lumen.wire_data import PRESET_0035_K, SEGMENT_MM as WIRE_SEG_MM, device_force_n
 
 try:
     from gymnasium import spaces
@@ -125,7 +125,7 @@ WALL_TOL_MM = 0.5
 # 0.016 inch microwire. In a vessel many times its width a microwire bows under a push and
 # its tip slides along the wall; an operator crosses the aorta, the iliacs and the arch
 # vessels on a 0.035 inch wire and keeps the microwire for the arteries beyond.
-WIRES = {"micro": (0.2, 50.0), "0.035": (0.45, 900.0)}
+WIRES = {"micro": (0.2, 50.0), "0.035": (0.45, PRESET_0035_K)}
 # Real microwires stiffen within a few centimetres of the tip (phenox three-point bending,
 # lumen.wire_data). The microwire keeps its tip stiffness for 10 mm, then ramps to this
 # factor at 30 mm, the end of the simulated length: (factor, soft_mm, full_mm).
@@ -164,7 +164,8 @@ class TreeNavEnv:
                  start_node: str | None = None, wire: str = "micro",
                  bend_stiffness: float | None = None, grip_strain: float | None = 0.02,
                  wall_friction: float = WALL_FRICTION, *, catheter=None, n_envs=1):
-        """Set ``catheter="straight"`` or pass a ``lumen.envs.paired_tree.Catheter``
+        """Set ``catheter`` to a preset (``"straight"``, ``"chaperon-5f"``, ``"sl-10"``)
+        or pass a ``lumen.catheter.Catheter``
         for a wire and catheter in one tree. The action then takes four values in
         [-1, 1]: wire feed and turn, then catheter feed and turn. The pair requires
         finite, non-negative ``feed_stop_pen_mm`` (no opt-out). The two entries
@@ -246,7 +247,8 @@ class TreeNavEnv:
 
         ``wire`` is the guidewire, a key of ``WIRES`` (``"micro"``, the default, or
         ``"0.035"``) or ``"auto"`` for the one an operator would use on the route
-        (``pick_wire``). ``device_radius_mm`` and ``bend_stiffness`` override the wire's
+        (``pick_wire``). With a catheter, auto falls back to the microwire if the wider
+        preset cannot fit. ``device_radius_mm`` and ``bend_stiffness`` override the wire's
         radius and bending stiffness; a ``bend_stiffness`` override is uniform along the wire,
         while the preset microwire stiffens away from its tip (``WIRE_GRADE``)."""
         terminate_on_unsafe = validate_boolean(
@@ -307,8 +309,13 @@ class TreeNavEnv:
         self.safety_max_pen = float(safety_max_pen)
         self.terminate_on_unsafe = terminate_on_unsafe
         self.device = device or detect_device()
+        if catheter is not None:
+            catheter = PairedDrive.resolve(catheter)
         if wire == "auto":
             wire = pick_wire(self.tree, self.route)
+            if (catheter is not None and device_radius_mm is None
+                    and WIRES[wire][0] >= catheter.inner_radius_mm):
+                wire = "micro"  # the smaller preset; PairedDrive still checks the fit
         if wire not in WIRES:
             raise ValueError(f"wire must be 'auto' or one of {sorted(WIRES)}, not {wire!r}")
         self.wire = wire

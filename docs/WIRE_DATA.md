@@ -1,10 +1,10 @@
 # Wire data
 
-`lumen wires` prints a data sheet for each of Lumen's guidewires, next to published measurements of real wires. `lumen wires --json` gives the same as JSON, and `lumen.wire_data.wire_sheet()` gives it in Python.
+`lumen wires` prints the guidewire sheets followed by the [catheter sheets](#catheter-presets). Pick one with `lumen wires sl-10` or add `--json` for machine-readable rows. Each JSON sheet has a `wire` or `catheter` key. In Python, use `wire_sheet("micro")` or `catheter_sheet("sl-10")` from `lumen.wire_data`.
 
 ## How Lumen's forces get units
 
-The rod solver works in its own force unit. Its bending stiffness is a per-joint torque per radian, so a wire's flexural rigidity is `EI = k x 2 mm` in solver units. One factor turns solver forces into newtons. It is fitted once, to one measurement: the distal flexural rigidity of a 0.035 inch Glidewire, 6 N·mm² (Qiu et al. 2023, three-point bending, Table 1). That is the wire Lumen's `0.035` preset stands for. Every other number on the sheet is a prediction that the published data can confirm or refute.
+The rod solver works in its own force unit. Its bending stiffness is a per-joint torque per radian, so a wire's flexural rigidity is `EI = k x 2 mm` in solver units. One factor turns solver forces into newtons. It is fitted once, to one measurement: the distal flexural rigidity of a 0.035 inch Glidewire, 6 N·mm² (Qiu et al. 2023, three-point bending, Table 1). That is the wire Lumen's `0.035` preset stands for. The same conversion applies to both rods. The sheets distinguish measured inputs, model parameters and predictions.
 
 The factor refers to the device, not to an anatomy or a phantom. In slow motion the wall pushes back exactly as hard as the wire's bending pushes on it, so contact forces carry the same factor (`lumen.wire_data.device_force_n`). Native wall load stays in solver units, as `lumen.safety` describes. A device-referenced force is reported beside it, never instead of it.
 
@@ -28,6 +28,36 @@ The microwire's tip buckles like real neuro microwires, though nothing about the
 
 - The hand turns the simulated wire 30 mm from its tip, so twist arrives without the lag a full-length wire shows in tortuous anatomy.
 - The hand can push with up to 1.33 N before its grip slips, about four times the force real operators need to advance a microwire.
+
+## Catheter presets
+
+Choose `catheter="chaperon-5f"` for the straight guide or `catheter="sl-10"` for the microcatheter. Both start straight at rest. Each uses the same diameters and bending stiffness along the entire simulated section.
+
+| Catheter | Quantity | Lumen | Published | Basis |
+|---|---|---|---|---|
+| `chaperon-5f` | Outer / inner diameter | 1.68 / 1.50 mm | 1.68 / 1.50 mm (Terumo Neuro GC595ST) | manufacturer data |
+| `chaperon-5f` | Uniform EI | 6 N·mm² | none found | model parameter, same as the `0.035` wire |
+| `sl-10` | Distal outer / inner diameter | 0.56 / 0.42 mm | 0.56 / 0.42 mm (Stryker Japan) | manufacturer data |
+| `sl-10` | Uniform EI | 1.0625 N·mm² | 0.425 N·mm/rad at 2.5 mm interior spacing (Takashima 2017) | derived model parameter |
+| Both | Wire against bore, friction coefficient | 0.1 | none found | model parameter |
+
+Takashima and colleagues measured bending rigidity in a three-point test. Table 2 reports the joint stiffness they calculated for their model. Multiplying by the interior spacing gives the equivalent EI above. Lumen uses that value at its own 2 mm spacing. Their catheter had a 0.60 mm outer diameter. Lumen uses Stryker Japan's distal specification instead. The EI transfer is an assumption, not an independent measurement of that configuration.
+
+For a 10 mm free length, the Euler loads are 0.148 N for the guide and 0.0262 N for the microcatheter. In `tests/test_wire_data.py` each outer rod bends sideways by less than 1 mm at 70% of its predicted load and more than 1 mm at 160%, with the wire coupling off. This checks the solver against the beam equation.
+
+```python
+from lumen.assets.procedural import straight_tube
+from lumen.envs.tree_nav import TreeNavEnv
+
+for wire, catheter in [("0.035", "chaperon-5f"), ("micro", "sl-10")]:
+    env = TreeNavEnv(straight_tube(), wire=wire, catheter=catheter, device="cpu")
+    info = env.step([0.1, 0, 0, 0])[-1]
+    print(catheter, info["wire"]["advance_force_n"], info["unsafe"])
+```
+
+With `wire="auto"`, Lumen switches to the microwire if the route calls for a wire too large for the bore. Explicit wire sizes must fit. The `0.035` wire is 0.90 mm across in Lumen. It fits the guide but not the SL-10. The `micro` wire is 0.40 mm across, leaving just 0.01 mm on each side inside the SL-10. On a scan, a bend can prevent seating even when the diameters fit. The SL-10 also fits inside the guide by diameter, including its wider 0.79 mm proximal shaft (Stryker Japan). The simulation runs one wire and one catheter at a time.
+
+`straight` keeps the original model parameters: outer diameter 1.30 mm, bore 1.00 mm, uniform EI 1 N·mm² and bore friction coefficient 0.1. The [advance force](#force-to-advance-the-wire) below uses this profile.
 
 ## Force to advance the wire
 
@@ -70,3 +100,6 @@ It is the largest load on any one patch of wall during the step, so it can excee
 - Qiu MY, Suskin CB, Becerra-Garcia JJ, Roberts SH, et al. *Quantification of the flexural rigidity of endovascular surgical devices using three-point bending tests.* Research Square preprint (2023). doi:10.21203/rs.3.rs-3736325/v1. CC BY 4.0. Not peer reviewed.
 - Lin C, Kaper HJ, Li W, Splinter R, Sharma PK. *Role of endothelial glycocalyx in sliding friction at the catheter-blood vessel interface.* Sci Rep 10, 11855 (2020). doi:10.1038/s41598-020-68870-x. CC BY 4.0.
 - phenox GmbH. *pORTAL 14 steerable hydrophilic guidewire*, brochure KIF-0039B (2020). Manufacturer data on file. Values are read off its charts, to about half a gridline. The tip-buckling chart prints no unit; newtons is the only reading that fits the makers' published tips of about 1 gram-force.
+- Terumo Neuro. [Chaperon specifications](https://www.terumoneuro.com/products/chaperon), MM1333 WW 05/23, 5F Single GC595ST, STR. Manufacturer data, metric columns.
+- Stryker Japan. [Excelsior SL-10, Microcatheter options / Coil compatibility](https://www.stryker.com/jp/ja/neurovascular/products/excelsior--sl-10--microcatheter.html), approval 21000BZY00720000. Manufacturer data, metric columns.
+- Takashima K, Oike A, Yoshinaka K, et al. [Evaluation of the effect of catheter on the guidewire motion in a blood vessel model by physical and numerical simulations](https://doi.org/10.1299/jbse.17-00181). J Biomech Sci Eng 12 (2017), section 2.2 and Tables 1 and 2.
