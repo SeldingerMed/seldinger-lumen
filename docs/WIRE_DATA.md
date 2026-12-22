@@ -55,7 +55,7 @@ for wire, catheter in [("0.035", "chaperon-5f"), ("micro", "sl-10")]:
     print(catheter, info["wire"]["advance_force_n"], info["unsafe"])
 ```
 
-The `0.035` wire is 0.90 mm across in Lumen. It fits the guide but not the SL-10. The `micro` wire is 0.40 mm across, leaving just 0.01 mm on each side inside the SL-10. On a scan, a bend can prevent seating even when the diameters fit. The SL-10 also fits inside the guide by diameter, including its wider 0.79 mm proximal shaft (Stryker Japan). The simulation runs one wire and one catheter at a time.
+With `wire="auto"`, Lumen switches to the microwire if the route calls for a wire too large for the bore. Explicit wire sizes must fit. The `0.035` wire is 0.90 mm across in Lumen. It fits the guide but not the SL-10. The `micro` wire is 0.40 mm across, leaving just 0.01 mm on each side inside the SL-10. On a scan, a bend can prevent seating even when the diameters fit. The SL-10 also fits inside the guide by diameter, including its wider 0.79 mm proximal shaft (Stryker Japan). The simulation runs one wire and one catheter at a time.
 
 `straight` keeps the original model parameters: outer diameter 1.30 mm, bore 1.00 mm, uniform EI 1 N·mm² and bore friction coefficient 0.1. The [advance force](#force-to-advance-the-wire) below uses this profile.
 

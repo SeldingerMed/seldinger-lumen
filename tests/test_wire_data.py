@@ -335,3 +335,21 @@ def test_simulated_catheter_buckles_at_the_sheet_load(name):
     p = CATHETERS[name]
     assert not _buckles(.7 * euler, 6, WIRES["micro"][1], steps=400, catheter=p)
     assert _buckles(1.6 * euler, 6, WIRES["micro"][1], steps=1500, catheter=p)
+
+
+def test_auto_wire_respects_the_catheter_bore():
+    pytest.importorskip("newton")
+    from lumen.assets.procedural import straight_tube
+    from lumen.catheter import CATHETERS
+    from lumen.envs.tree_nav import TreeNavEnv
+
+    def auto(catheter, **kwargs):
+        return TreeNavEnv(straight_tube(60., 4.), wire="auto", catheter=catheter,
+                          device="cpu", **kwargs)
+
+    assert auto(None).wire == auto("chaperon-5f").wire == "0.035"
+    for catheter in ("sl-10", CATHETERS["sl-10"]):
+        env = auto(catheter)
+        assert env.wire == "micro" and env.device_radius_mm == WIRES["micro"][0]
+    with pytest.raises(ValueError, match="inner radius"):
+        auto("sl-10", device_radius_mm=.45)

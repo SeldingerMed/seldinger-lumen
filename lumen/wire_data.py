@@ -21,6 +21,7 @@ the formula says. The insertion row comes from a paired run on a shipped scan.
 from __future__ import annotations
 
 import math
+from typing import NamedTuple
 
 SEGMENT_MM = 2.0                    # the simulated wire's joint spacing (tree_nav.WIRE_SEG_MM)
 SIMULATED_MM = 30.0                 # the full simulated distal length (16 nodes); the hand drives
@@ -34,8 +35,8 @@ STRETCH_STIFFNESS = 1.0e4
 
 # N per solver force unit: Glidewire distal EI over the 0.035 inch preset's EI in solver units.
 GLIDEWIRE_DISTAL_EI_NMM2 = 6.0
-_PRESET_0035_K = 900.0
-DEVICE_FORCE_N = GLIDEWIRE_DISTAL_EI_NMM2 / (_PRESET_0035_K * SEGMENT_MM)
+PRESET_0035_K = 900.0
+DEVICE_FORCE_N = GLIDEWIRE_DISTAL_EI_NMM2 / (PRESET_0035_K * SEGMENT_MM)
 
 SOURCES = {
     "qiu2023": (
@@ -154,10 +155,19 @@ _CATHETER_SOURCES = {
 }
 
 # Manufacturer OD and ID in mm. Use their metric columns, not rounded inch conversions.
-_CATHETER_SPECS = {
-    "chaperon-5f": ("Chaperon 5F STR", 1.68, 1.50, "chaperon"),
-    "sl-10": ("Excelsior SL-10", .56, .42, "stryker"),
+class CatheterSpec(NamedTuple):
+    name: str
+    od_mm: float
+    id_mm: float
+    source: str
+
+
+CATHETER_SPECS = {
+    "chaperon-5f": CatheterSpec("Chaperon 5F STR", 1.68, 1.50, "chaperon"),
+    "sl-10": CatheterSpec("Excelsior SL-10", .56, .42, "stryker"),
 }
+# Takashima et al. Table 2: joint stiffness (N mm/rad) times interior spacing (mm).
+SL10_EI_NMM2 = .425 * 2.5
 
 
 def catheter_sheet(catheter: str) -> dict:
@@ -181,15 +191,17 @@ def catheter_sheet(catheter: str) -> dict:
                      "basis": basis, "published": published,
                      "within_published_range": None, "note": note})
 
-    spec = _CATHETER_SPECS.get(catheter)
-    for i, (side, radius) in enumerate((("outer", p.outer_radius_mm), ("inner", p.inner_radius_mm))):
+    spec = CATHETER_SPECS.get(catheter)
+    for side, radius in (("outer", p.outer_radius_mm), ("inner", p.inner_radius_mm)):
+        reference = None
+        if spec:
+            reference = (spec.name, spec.od_mm if side == "outer" else spec.id_mm, spec.source)
         row(f"{side}_diameter_mm", f"Distal {side} diameter", 2 * radius, "mm",
-            (spec[0], spec[i + 1], spec[3]) if spec else None,
-            "manufacturer data" if spec else "model parameter")
+            reference, "manufacturer data" if spec else "model parameter")
     sl = catheter == "sl-10"
     row("distal_ei_nmm2", "Flexural rigidity EI, uniform along simulated length",
         flexural_rigidity_nmm2(p.bend_stiffness), "N*mm^2",
-        ("SL-10 equivalent EI (derived)", .425 * 2.5, "takashima") if sl else None,
+        ("SL-10 equivalent EI (derived)", SL10_EI_NMM2, "takashima") if sl else None,
         "derived model parameter" if sl else "model parameter",
         "Takashima: 0.425 N mm/rad times 2.5 mm interior spacing, not a direct EI reading."
         if sl else "")

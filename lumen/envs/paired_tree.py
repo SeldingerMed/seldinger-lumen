@@ -63,11 +63,15 @@ class PairedDrive:
 
     spacing = SEGMENT_MM
 
-    def __init__(self, env, catheter):
+    @staticmethod
+    def resolve(catheter) -> Catheter:
         if isinstance(catheter, str):
             catheter = CATHETERS.get(catheter)
         if not isinstance(catheter, Catheter):
             raise ValueError(f"catheter must be None, one of {sorted(CATHETERS)} or a Catheter profile")
+        return catheter
+
+    def __init__(self, env, catheter: Catheter):
         self.profile = catheter
         if not 0 < env.device_radius_mm < catheter.inner_radius_mm:
             raise ValueError("wire radius must be positive and below catheter inner radius: "
