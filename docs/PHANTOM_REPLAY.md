@@ -46,11 +46,18 @@ Use the checklist above. Each run is a JSON object with `metadata` and a
   Zero both axes of each active tool at reset. Give both tools integer
   sign pairs (each entry +1 or -1), even for wire alone. See the travel limits
   under “What the comparison means”.
-- **Image.** Always supply the invertible `metadata.homography`. Key
-  `measured_xy`, `visibility`, `confidence` and, if supplied, `raw_pixel`
-  by both `wire` and `catheter`. Use a boolean for visibility. Set
-  confidence to a number in [0, 1] or null. An invisible tip has null coordinates and pixels.
-  Pixels must project to the paired XY; XY without pixels requires
+- **Camera.** Supply `metadata.homography` as a finite numeric 3×3 matrix.
+  Admission divides the matrix by its entry of largest absolute value,
+  retaining that entry’s sign. The absolute determinant after normalization
+  must exceed `1e-9`. For each supplied pixel the absolute projection
+  denominator must also exceed `1e-9` with this normalized matrix. Check a
+  sample export with `admit` before recording the study.
+- **Image.** Key `measured_xy`, `visibility`, `confidence` and, if supplied,
+  `raw_pixel` by both `wire` and `catheter`. Use a boolean for visibility and
+  a number in [0, 1] or null for confidence. An invisible tip has null
+  coordinates and pixels. Keep full precision: admission checks projected
+  pixels against XY per coordinate with `math.isclose` (absolute tolerance
+  0.001 mm, relative tolerance `1e-9`). XY without pixels requires
   `metadata.measured_xy_source`. Capture a visible, measured wire tip at
   each calibration reset. Keep the row when a later tip is missing.
 - **Load.** Include `inlet_force_n` on every row. Use null for missing
