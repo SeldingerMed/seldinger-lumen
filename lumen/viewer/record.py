@@ -85,6 +85,9 @@ class FollowPolicy:
 
 def record(env, policy=None, steps: int = 400, *, anatomy: str = "", target: str = "") -> dict:
     """Run ``env`` (a TreeNavEnv) under ``policy(info) -> action`` and return a replay dict."""
+    pair = getattr(env, "_pair", None)
+    if pair is not None and policy is None:
+        raise ValueError("paired recording needs a policy with four controls")
     policy = policy or FollowPolicy()
     if hasattr(policy, "reset"):
         policy.reset()
@@ -94,7 +97,7 @@ def record(env, policy=None, steps: int = 400, *, anatomy: str = "", target: str
     except AttributeError:
         start = {}                           # a stand-in env: _frame falls back to the route length
     track = _WireTrack(env)
-    first = _frame(env, 0, np.zeros(2), start, track)
+    first = _frame(env, 0, np.zeros(4 if pair is not None else 2), start, track)
     if first is None:
         raise RuntimeError("the wire's starting position is not finite; nothing to record")
     frames = [first]
@@ -107,6 +110,11 @@ def record(env, policy=None, steps: int = 400, *, anatomy: str = "", target: str
         if info.get("diverged") or frame is None:
             # The solver blew up: its positions may be NaN. End the replay on the last good frame.
             outcome = {**outcome, "diverged": True}
+            if pair is not None:
+                outcome["failed_step"] = {"advance_force_n": info["wire"]["advance_force_n"],
+                                          "action": action.tolist(), "dt_s": info["dt_s"],
+                                          "wall_n": round(float(info["wall_force_n"]), 5),
+                                          "overlap_mm": float(info["max_pen"])}
             break
         frames.append(frame)
         outcome = {"reached": bool(info.get("success")), "steps": k,
@@ -115,15 +123,28 @@ def record(env, policy=None, steps: int = 400, *, anatomy: str = "", target: str
             break
     pens = [f["overlap_mm"] for f in frames]
     outcome["max_overlap_mm"] = round(max(pens), 3)
-    outcome["peak_wall_force_n"] = max(f["wire"]["wall_n"] for f in frames)
+    outcome["peak_wall_force_n"] = max(f.get("wall_n", f["wire"]["wall_n"]) for f in frames)
     bends = [f["wire"]["bend_r_mm"] for f in frames if f["wire"]["bend_r_mm"] is not None]
     outcome["tightest_bend_mm"] = min(bends) if bends else None
     from lumen.viewer.scene import fingerprint
 
+    timing = {"dt_s": 5e-3 * getattr(env, "substeps", 4)}
+    if pair is not None:
+        outcome["unsafe"] = bool(outcome.get("diverged") or any(f["unsafe"] for f in frames))
+        if "failed_step" in outcome:
+            failed = outcome["failed_step"]
+            outcome["max_overlap_mm"] = max(outcome["max_overlap_mm"], failed["overlap_mm"])
+            outcome["peak_wall_force_n"] = max(outcome["peak_wall_force_n"], failed["wall_n"])
+        # Variable-duration actions: keep each duration and use the mean for
+        # players with a fixed frame interval. A pre-solve stop takes no time.
+        elapsed = sum(f["dt_s"] for f in frames)
+        timing = {"bore_friction": float(pair.profile.bore_friction)}
+        if elapsed > 0:
+            timing["dt_s"] = elapsed / (len(frames) - 1)
     return {"version": REPLAY_VERSION, "anatomy": Path(anatomy).name if anatomy else "",
             "anatomy_id": fingerprint(env.asset), "target": target,
             "target_node": getattr(env, "target_node", None),
-            "dt_s": 5e-3 * getattr(env, "substeps", 4),
+            **timing,
             "device_radius_mm": float(getattr(env, "device_radius_mm", 0.2)),
             "wire": str(getattr(env, "wire", "micro")),
             "route": np.round(np.asarray(env.route_frame.points, float), 2).tolist(),
@@ -177,8 +198,17 @@ def _frame(env, k: int, action, info: dict, track: _WireTrack | None = None) -> 
         "hub_deg": round(float(np.degrees(info.get("hub_turn", 0.0))), 1),
         "tip_deg": round(track.tip_deg(info.get("tip_roll")), 1),
     }
+    extra = {}
+    if getattr(env, "_pair", None) is not None:
+        wire["advance_force_n"] = info["wire"]["advance_force_n"] if k else 0.
+        extra = {"dt_s": info["dt_s"] if k else 0., "bore_conflict": bool(info.get("bore_conflict")),
+                 "wall_n": wire["wall_n"], "unsafe": bool(info.get("unsafe"))}
+        wire["wall_n"] = round(float(info["wire"]["wall_force_n"]), 5) if k else 0.
+        controls = np.asarray(action, float).tolist()
+    else:
+        controls = [round(float(a), 3) for a in np.asarray(action).ravel()[:2]]
     return {"step": k, "nodes": np.round(pos, 2).tolist(),
-            "action": [round(float(a), 3) for a in np.asarray(action).ravel()[:2]],
+            "action": controls, **extra,
             "left_mm": round(float(info.get("dist", env.L)), 2),
             "overlap_mm": round(float(info.get("max_pen", 0.0)), 3),
             "off_route": bool(info.get("off_route", False)),
@@ -191,6 +221,21 @@ def save(replay: dict, path: str | Path) -> Path:
     return p
 
 
+def _number(value):
+    return type(value) in (float, int) and abs(value) <= float(np.finfo(float).max)
+
+
+def _check_paired_step(path, step, force):
+    if not _number(force):
+        raise ValueError(f"{path}: invalid advance_force_n")
+    if not _number(step.get("dt_s")) or step["dt_s"] < 0:
+        raise ValueError(f"{path}: invalid elapsed dt_s")
+    action = step.get("action")
+    if (not isinstance(action, list) or len(action) != 4
+            or not all(_number(a) and abs(a) <= 1 for a in action)):
+        raise ValueError(f"{path}: paired frame needs four controls in [-1, 1]")
+
+
 def load(path: str | Path) -> dict:
     data = json.loads(Path(path).read_text())
     if not isinstance(data, dict) or data.get("version") != REPLAY_VERSION:
@@ -198,6 +243,18 @@ def load(path: str | Path) -> dict:
     frames = data.get("frames")
     if not isinstance(frames, list) or not frames:
         raise ValueError(f"{path}: the replay has no frames")
+    paired = "bore_friction" in data
+    if paired:
+        from lumen.catheter import validate_bore_friction
+        validate_bore_friction(data["bore_friction"])
+        outcome = data.get("outcome")
+        if not isinstance(outcome, dict):
+            raise ValueError(f"{path}: missing paired outcome")
+        if outcome.get("diverged") or "failed_step" in outcome:
+            failed = outcome.get("failed_step")
+            if not isinstance(failed, dict) or outcome.get("diverged") is not True:
+                raise ValueError(f"{path}: inconsistent failed_step")
+            _check_paired_step(path, failed, failed.get("advance_force_n"))
     for f in frames:
         if not isinstance(f, dict):
             raise ValueError(f"{path}: a frame is not an object")
@@ -207,6 +264,12 @@ def load(path: str | Path) -> dict:
             nodes = np.zeros((0,))
         if nodes.ndim != 2 or nodes.shape[1] != 3 or len(nodes) < 2 or not np.isfinite(nodes).all():
             raise ValueError(f"{path}: frame {f.get('step')} has no usable wire positions")
+        wire = f.get("wire")
+        if paired or (isinstance(wire, dict) and "advance_force_n" in wire):
+            force = wire.get("advance_force_n") if isinstance(wire, dict) else None
+            if not paired:
+                raise ValueError(f"{path}: paired replay requires bore_friction")
+            _check_paired_step(path, f, force)
         for key in ("left_mm", "overlap_mm"):
             v = f.get(key)
             if isinstance(v, bool) or not isinstance(v, (int, float)) or not np.isfinite(v):

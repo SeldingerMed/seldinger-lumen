@@ -96,7 +96,7 @@ class PairedDrive:
         rest = np.zeros((len(s) - 6, 3))
         rest[:, 2] = s[:-6]
         p = self.profile
-        return seed, dict(coax_d_hat=.2, catheter_points=rest,
+        return seed, dict(coax_d_hat=.2, catheter_points=rest, bore_friction=p.bore_friction,
                           catheter_radius=p.outer_radius_mm,
                           catheter_inner_radius=p.inner_radius_mm,
                           catheter_stretch_stiffness=p.stretch_stiffness,
@@ -203,7 +203,7 @@ class PairedDrive:
         turn = a[1::2] * env.max_twist / n
         peaks = np.zeros(2)
         loads = np.zeros(2)
-        totals = dict(load=0., pressure=0., impulse=0., sum=0.)
+        totals = dict(load=0., pressure=0., impulse=0., sum=0., drag=0., samples=0, dt=dt / n)
         conflict = False
         for k in range(n + 1):
             if not self._finite(sim):
@@ -263,6 +263,11 @@ class PairedDrive:
 
             sim.step(dt=dt / n, substeps=1, insertion=moves[0], twist=twists[0],
                      insertion_cath=moves[1], twist_cath=twists[1])
+            drag = float(sim.solver.bore_drag()[0])
+            if not np.isfinite(drag):
+                return self._failed(env, peaks, loads, totals)
+            totals["drag"] += drag
+            totals["samples"] += 1
             env._hub_turn += twists[0]
             self.cath_turn += twists[1]
             for i, ids in enumerate(self.ids):
@@ -283,7 +288,7 @@ class PairedDrive:
             return self._failed(env, peaks, loads, totals)
         if conflict:
             result[-1].update(bore_conflict=True, diverged=False)
-        self._metrics(env, result[-1], peaks, loads)
+        self._metrics(env, result[-1], peaks, loads, totals)
         return result
 
     def _failed(self, env, peaks, loads, totals):
@@ -294,11 +299,14 @@ class PairedDrive:
                     wall_load_sum=float(totals["sum"]), wall_pressure_max=float(totals["pressure"]),
                     wall_load_impulse=float(env._wall_load_impulse + totals["impulse"]),
                     wall_force_n=device_force_n(totals["load"]))
-        self._metrics(env, info, peaks, loads)
+        self._metrics(env, info, peaks, loads, totals)
         return result
 
-    def _metrics(self, env, info, peaks, loads):
+    def _metrics(self, env, info, peaks, loads, totals):
         for i, name in enumerate(("wire", "catheter")):
             info[name] = dict(max_pen=float(peaks[i]), wall_force_n=device_force_n(float(loads[i])),
                               hub_turn=float(self.cath_turn if i else env._hub_turn),
                               tip_mm=float(self.tip if i else env._tip_s))
+        # Equal-duration solves. A stopped action can end before its first solve.
+        info["wire"]["advance_force_n"] = device_force_n(totals["drag"] / max(1, totals["samples"]))
+        info["dt_s"] = totals["dt"] * totals["samples"]

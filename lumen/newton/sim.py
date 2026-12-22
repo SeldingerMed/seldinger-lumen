@@ -21,7 +21,7 @@ import numpy as np
 import warp as wp
 import newton
 
-from lumen.catheter import STRAIGHT
+from lumen.catheter import STRAIGHT, validate_bore_friction
 from lumen.core.frame import CenterlineFrame
 from lumen.newton.tube_vbd import TubeVBDSolver
 from lumen.newton.forces import add_world_force, add_body_forces, actuate_bases
@@ -47,7 +47,8 @@ class NewtonGuidewireSim:
                  couple_coaxial: bool = True, catheter_inner_radius: float = STRAIGHT.inner_radius_mm,
                  coax_kappa: float = 2.0e3, coax_d_hat: float = 0.1,
                  coax_two_way: bool = True, tree=None, route_centerline=None, *,
-                 rest_points=None, bend_grade=None):
+                 rest_points=None, bend_grade=None, bore_friction: float = 0.):
+        validate_bore_friction(bore_friction)
         from lumen.hardware import configure_backend_logging, detect_device
         configure_backend_logging()
         self.device = device or detect_device()      # cuda if available, else cpu
@@ -251,6 +252,7 @@ class NewtonGuidewireSim:
                 self.solver.set_coaxial_coupling(self.bodies, self.cath_bodies,
                                                  catheter_inner_radius, kappa=coax_kappa,
                                                  d_hat=coax_d_hat, two_way=coax_two_way,
+                                                 bore_friction=bore_friction,
                                                  gw_radius=radius, n_envs=self.n_envs,
                                                  n_gw_per_env=self.n_per_env,
                                                  n_cath_per_env=self.n_cath_per_env,
@@ -418,6 +420,8 @@ class NewtonGuidewireSim:
                   outputs=[self.state_0.body_q], device=self.device)
 
     def _actuate_base(self, insertion, twist):
+        if self.coaxial:
+            self.solver.before_actuation(self.state_0)
         # translate/rotate each guidewire kinematic base along the centerline (#23)
         self._actuate(self._base_ids, self._ins_arr, self._tw_arr, insertion, twist, self.n_envs)
 

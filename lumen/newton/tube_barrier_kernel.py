@@ -22,6 +22,16 @@ from __future__ import annotations
 import warp as wp
 
 
+@wp.func
+def _bore_drag(axis: wp.vec3, relative: wp.vec3, load: float, mu: float, dt: float):
+    # Coulomb sliding, linear within 1 mm/s of rest (model parameter).
+    # Positive for forward wire slip. Freeze normal load for the PSD
+    # axial secant block, as for the vessel friction below.
+    slip = wp.dot(relative, axis)
+    stiffness = mu * load / wp.max(wp.abs(slip), 1.0 * dt)
+    return stiffness * slip, stiffness * wp.outer(axis, axis)
+
+
 @wp.kernel
 def accumulate_coaxial_coupling(
     color_group: wp.array(dtype=wp.int32),
@@ -33,13 +43,15 @@ def accumulate_coaxial_coupling(
     n_assembly_per_env: int,
     r_inner: float,                            # catheter inner-lumen radius the gw rides within
     kappa: float, d_hat: float, two_way: int,
+    previous: wp.array(dtype=wp.transform), mu: float, dt: float,
     body_forces: wp.array(dtype=wp.vec3),
     body_hessian_ll: wp.array(dtype=wp.mat33),
+    drag: wp.array(dtype=wp.float32),
 ):
     """Sliding coaxial coupling (L0d.2b): keep each guidewire node within the catheter's
     inner lumen. The catheter centerline is read LIVE from body_q (no host rebuild) — so
-    as the catheter bends, the gw is barriered to follow, while sliding freely along the
-    axis (no tangential force). Structurally the tube barrier, but the 'wall' is the
+    as the catheter bends, the gw is barriered to follow, with optional axial friction
+    from the relative motion of the two material points. Structurally the tube barrier, but the 'wall' is the
     dynamic catheter axis and the barrier pulls INWARD (gw stays inside, r < r_inner).
 
     two_way=1 (L0d.2d): the catheter feels the equal-opposite reaction — the contact
@@ -113,6 +125,17 @@ def accumulate_coaxial_coupling(
                 normal = wp.normalize(offset)
                 reaction = (kappa * (dist - (r_inner - d_hat))) * normal
                 block = kappa * wp.outer(normal, normal)
+                if mu > 0.0:
+                    # Compare the SAME material points, not two successive
+                    # intersections (which would erase sliding at the rim).
+                    dp = p - wp.transform_get_translation(previous[bid])
+                    dq = q - wp.transform_get_translation(previous[other])
+                    dc = center - wp.transform_get_translation(previous[rim_id])
+                    rel = (1.0 - weight) * dp + weight * dq - dc
+                    axial, h_axial = _bore_drag(axis, rel, wp.length(reaction), mu, dt)
+                    reaction = reaction + axial * axis
+                    block = block + h_axial
+                    wp.atomic_add(drag, env, axial)
                 wp.atomic_add(body_forces, bid, -(1.0 - weight) * reaction)
                 wp.atomic_add(body_forces, other, -weight * reaction)
                 wp.atomic_add(body_hessian_ll, bid, (1.0 - weight) * block)
@@ -133,8 +156,16 @@ def accumulate_coaxial_coupling(
     if dwall < d_hat:
         bp = -shaft * kappa * (d_hat - dwall)
         f = bp * er
-        wp.atomic_add(body_forces, bid, f)
         h = shaft * kappa * wp.outer(er, er)
+        if mu > 0.0:
+            da = a - wp.transform_get_translation(previous[cath_ids[bk]])
+            db = b - wp.transform_get_translation(previous[cath_ids[bk + 1]])
+            rel = p - wp.transform_get_translation(previous[bid]) - ((1.0 - bu) * da + bu * db)
+            axial, h_axial = _bore_drag(tang, rel, wp.length(f), mu, dt)
+            f = f - axial * tang
+            h = h + h_axial
+            wp.atomic_add(drag, env, axial)
+        wp.atomic_add(body_forces, bid, f)
         wp.atomic_add(body_hessian_ll, bid, h)
         if two_way == 1:                         # catheter feels -f, split by the barycentric u,
             ca = cath_ids[bk]                    # WITH the Hessian (implicit, else it overshoots)

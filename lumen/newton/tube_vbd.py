@@ -27,6 +27,7 @@ from newton._src.solvers.vbd.rigid_vbd_kernels import (
     update_duals_joint,
 )
 
+from lumen.catheter import validate_bore_friction
 from lumen.newton.tube_barrier_kernel import (
     accumulate_coaxial_coupling,
     accumulate_tree_barrier,
@@ -169,6 +170,7 @@ class TubeVBDSolver(SolverVBD):
         # Deposit both sides before ANY colour solves. A reaction deposited
         # after the receiving colour solved would be lost at the next zero_().
         if getattr(self, "_coax_enabled", False):
+            self._bore_drag.zero_()  # latest iterate only, not an iteration sum
             wp.launch(
                 kernel=accumulate_coaxial_coupling,
                 dim=self._coax_gw_ids.size,
@@ -176,8 +178,8 @@ class TubeVBDSolver(SolverVBD):
                         self._coax_cath_ids, self._coax_n_cath,
                         self._coax_n_cath_per_env, self._coax_n_assembly_per_env,
                         self._coax_r_inner, self._coax_kappa, self._coax_d_hat,
-                        self._coax_two_way],
-                outputs=[self.body_forces, self.body_hessian_ll],
+                        self._coax_two_way, self._bore_previous, self._bore_mu, dt],
+                outputs=[self.body_forces, self.body_hessian_ll, self._bore_drag],
                 device=self.device,
             )
         body_color_groups = model.body_color_groups
@@ -475,7 +477,7 @@ class TubeVBDSolver(SolverVBD):
     def reset_wall_load_stats(self):
         if getattr(self, "_tree_enabled", False) and self._tree_deposits is not self._tree_wall_load:
             self._tree_deposits.zero_()
-        for name in ("_wall_load_peak", "_wall_pressure_peak", "_wall_load_impulse"):
+        for name in ("_wall_load_peak", "_wall_pressure_peak", "_wall_load_impulse", "_bore_drag"):
             array = getattr(self, name, None)
             if array is not None:
                 array.zero_()
@@ -602,16 +604,17 @@ class TubeVBDSolver(SolverVBD):
     def set_coaxial_coupling(self, gw_body_ids, cath_body_ids, r_inner,
                              kappa=2.0e3, d_hat=0.3, two_way=True, gw_radius=0.0,
                              n_envs=1, n_gw_per_env=None, n_cath_per_env=None,
-                             n_assembly_per_env=None):
+                             n_assembly_per_env=None, bore_friction=0.):
         """Constrain the guidewire to ride inside the catheter's inner lumen (radius
         `r_inner`), reading the catheter's LIVE centerline each AVBD iteration so the gw
-        follows the catheter as it bends, sliding freely axially (L0d.2b). `two_way`
+        follows the catheter as it bends, with optional axial bore friction. `two_way`
         (L0d.2d) deposits the equal-opposite reaction on the catheter (responsive).
 
         `gw_radius` keeps the guidewire SURFACE (centre + radius), not just its centre,
         inside the lumen: the barrier limit is r_inner − gw_radius, and the band d_hat
         is clamped to half that clearance (so it stays a near-wall barrier, not a
         constant central pull)."""
+        validate_bore_friction(bore_friction)
         if len(cath_body_ids) < 2:
             raise ValueError("coaxial coupling needs a catheter centerline of >= 2 nodes")
         dev = self.device
@@ -646,7 +649,23 @@ class TubeVBDSolver(SolverVBD):
         self._coax_kappa = float(kappa)
         self._coax_d_hat = min(float(d_hat), 0.5 * r_eff)        # proper near-wall band
         self._coax_two_way = 1 if two_way else 0
+        self._bore_snapshot = False
+        self._bore_mu = float(bore_friction)
+        self._bore_previous = wp.empty(self.model.body_count, dtype=wp.transform, device=dev)
+        self._bore_drag = wp.zeros(n_envs, dtype=wp.float32, device=dev)
         self._coax_enabled = True
+
+    def before_actuation(self, state):
+        # Include both kinematic hands: the upstream solver snapshots poses
+        # only after actuation. A velocity from the last step misses starts.
+        if getattr(self, "_bore_mu", 0.):
+            wp.copy(self._bore_previous, state.body_q)
+            self._bore_snapshot = True
+
+    def bore_drag(self):
+        """Signed axial resistance per assembly, last substep, solver units."""
+        return self._bore_drag.numpy().copy()
+
     def set_tree_contact(self, tree, wire_body_ids, kappa=2.0e3, d_hat=0.3,
                          barrier_mode="compliant", n_s=None, n_th=None,
                          mu_along=0.0, mu_across=0.0, gamma_fric_deg=40.0,
@@ -806,6 +825,12 @@ class TubeVBDSolver(SolverVBD):
             self._tube_P, self._tube_Tg, self._tube_cum_s, self._tube_M, self._tube_s_max = rail
 
     def step(self, state_in, state_out, control, contacts, dt):
+        if getattr(self, "_bore_mu", 0.):
+            # Direct calls without the sim's kinematic drive still need a
+            # fresh reference. Never read an empty or stale pose buffer.
+            if not self._bore_snapshot:
+                self.before_actuation(state_in)
+            self._bore_snapshot = False
         super().step(state_in, state_out, control, contacts, dt)
         self._record_wall_load_stats(dt)
         # staggered HGO co-sim: relax the shared-R wall to the contact load it just saw

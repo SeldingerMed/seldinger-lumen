@@ -88,9 +88,13 @@ def test_the_sheet_measures_the_wire_the_environment_simulates():
 
 def test_the_sheet_reports_where_lumen_misses_the_data():
     sheet = wire_sheet("micro")
-    for quantity in ("torque_out_deg_at_360_in", "insertion_force_n"):
-        assert _row(sheet, quantity)["basis"] == "model limit"
-        assert _row(sheet, quantity)["within_published_range"] is False
+    torque = _row(sheet, "torque_out_deg_at_360_in")
+    assert torque["basis"] == "model limit" and torque["within_published_range"] is False
+    push = _row(sheet, "insertion_force_n")
+    assert push["basis"] == "simulation" and push["within_published_range"] is False
+    assert [p["value"] for p in push["published"]] == [.14, .16, .21, .36]
+    assert "head-neck-cta" in push["note"] and "right anterior cerebral" in push["note"]
+    assert "manufacturer" in push["note"] and "bore" in push["note"]
     assert any("wall friction is isotropic Coulomb" in a for a in sheet["assumptions"])
 
 
@@ -211,3 +215,18 @@ def test_the_simulated_tip_buckles_at_the_euler_load():
     euler = tip_buckling_load_n(flexural_rigidity_nmm2(k), free_mm=10.0) / DEVICE_FORCE_N
     assert not _buckles(0.7 * euler, nseg, k, steps=400)
     assert _buckles(1.6 * euler, nseg, k, steps=1500)
+
+
+def test_paired_advance_matches_the_sheet():
+    pytest.importorskip("newton")
+    from lumen import cases
+
+    env = cases.make_env("head-neck-cta", "right anterior cerebral artery",
+                         device="cpu", wire="micro", catheter="straight")
+    assert (env.start_node, env.target_node) == ("j14", "end9")
+    info = env.step([.5, 0., 0., 0.])[-1]
+    assert not info["unsafe"] and not info.get("diverged") and not info["off_route"]
+    assert info["dt_s"] == pytest.approx(.05)
+    measured = _row(wire_sheet("micro"), "insertion_force_n")["lumen"]
+    assert measured == .018
+    assert info["wire"]["advance_force_n"] == pytest.approx(measured, abs=.0005)
