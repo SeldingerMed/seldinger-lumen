@@ -17,7 +17,7 @@ def validate_bore_friction(value):
 
 @dataclass(frozen=True)
 class Catheter:
-    """Straight catheter. Dimensions (mm) and solver stiffnesses are model parameters."""
+    """Straight catheter. Radii in mm, stiffnesses in solver units. Defaults are model parameters."""
     inner_radius_mm: float = .5
     outer_radius_mm: float = .65
     stretch_stiffness: float = 2.e4
@@ -32,3 +32,19 @@ class Catheter:
 
 
 STRAIGHT = Catheter()
+
+
+# Manufacturer dimensions, in mm. Use the distal section throughout the simulated rod.
+# Chaperon GC595ST (Terumo Neuro MM1333): no measured EI found, so use the
+# 0.035 wire's joint stiffness as a model parameter. For the Excelsior SL-10
+# (Stryker Japan 21000BZY00720000), transfer the interior joint from Takashima
+# et al. (doi:10.1299/jbse.17-00181, Table 2): 0.425 N mm/rad * 2.5 mm gives
+# EI 1.0625 N mm^2, or 159.375 at 2 mm spacing with 1/300 N per solver unit.
+# Both keep the model stretch stiffness and bore friction above.
+CATHETERS = {
+    "straight": STRAIGHT,
+    "chaperon-5f": Catheter(inner_radius_mm=1.50 / 2, outer_radius_mm=1.68 / 2,
+                            bend_stiffness=900.),
+    "sl-10": Catheter(inner_radius_mm=.42 / 2, outer_radius_mm=.56 / 2,
+                      bend_stiffness=159.375),
+}

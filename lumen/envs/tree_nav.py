@@ -164,7 +164,8 @@ class TreeNavEnv:
                  start_node: str | None = None, wire: str = "micro",
                  bend_stiffness: float | None = None, grip_strain: float | None = 0.02,
                  wall_friction: float = WALL_FRICTION, *, catheter=None, n_envs=1):
-        """Set ``catheter="straight"`` or pass a ``lumen.envs.paired_tree.Catheter``
+        """Set ``catheter`` to a preset (``"straight"``, ``"chaperon-5f"``, ``"sl-10"``)
+        or pass a ``lumen.catheter.Catheter``
         for a wire and catheter in one tree. The action then takes four values in
         [-1, 1]: wire feed and turn, then catheter feed and turn. The pair requires
         finite, non-negative ``feed_stop_pen_mm`` (no opt-out). The two entries

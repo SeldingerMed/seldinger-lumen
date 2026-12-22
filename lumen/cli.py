@@ -45,7 +45,7 @@ def _command_table():
         "view": ("Look at anatomy in 3D and as a C-arm would see it; record and replay runs.",
                  view_main),
         "cases": ("List the real anatomy that ships with Lumen and its credits.", cases_main),
-        "wires": ("Show Lumen's guidewires next to published measurements of real ones.",
+        "wires": ("Compare Lumen's wires and catheters with published measurements.",
                   wires_main),
         "agent": ("Plug an agent or a frontier model into Lumen and benchmark it.", agent_main),
     }
@@ -231,17 +231,18 @@ def agent_main(argv=None, prog=None) -> None:
 
 
 def wires_main(argv=None, prog=None) -> None:
+    from lumen.catheter import CATHETERS
     from lumen.envs.tree_nav import WIRES
-    from lumen.wire_data import format_sheet, wire_sheet
+    from lumen.wire_data import catheter_sheet, format_sheet, wire_sheet
 
+    names = sorted(WIRES) + sorted(CATHETERS)
     parser = argparse.ArgumentParser(
-        prog=prog, description="Show Lumen's guidewires next to published measurements of real "
-                               "ones: what was fitted, what is predicted, and what the model "
-                               "leaves out.")
-    parser.add_argument("wire", nargs="?", choices=sorted(WIRES))
+        prog=prog, description="Compare Lumen's wires and catheters with published measurements.")
+    parser.add_argument("device", nargs="?", choices=names)
     parser.add_argument("--json", action="store_true", help="Print the sheets as JSON.")
     args = parser.parse_args(argv)
-    sheets = [wire_sheet(w) for w in ([args.wire] if args.wire else sorted(WIRES))]
+    sheets = [wire_sheet(n) if n in WIRES else catheter_sheet(n)
+              for n in ([args.device] if args.device else names)]
     if args.json:
         print(json.dumps(sheets, indent=2))
     else:

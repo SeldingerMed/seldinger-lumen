@@ -1,11 +1,11 @@
-"""Lumen's guidewires next to published measurements of real ones.
+"""Lumen's guidewires and catheters next to published measurements.
 
 The rod solver works in its own force unit, and its bending stiffness is a per-joint torque per
 radian, so a wire's flexural rigidity is ``EI = k * segment`` in solver units. One factor turns
 solver forces into newtons. It is fitted once, to a single measurement: the distal flexural
 rigidity of a 0.035 inch Glidewire (6 N*mm^2, Qiu et al. 2023, three-point bending), the wire
-Lumen's 0.035 inch preset stands for. Every other number below is then a prediction that the
-published data can confirm or refute.
+Lumen's 0.035 inch preset stands for. Both rods use that scale. The sheets distinguish
+manufacturer dimensions, model inputs and predictions.
 
 The factor refers to the device, not to an anatomy or a phantom. In slow (quasi-static) motion
 the wall pushes back exactly as hard as the wire's bending pushes on it, so contact forces carry
@@ -147,6 +147,62 @@ def _within(value: float, published: list[dict]) -> bool | None:
     return lo - tol <= value <= hi + tol
 
 
+_CATHETER_SOURCES = {
+    "chaperon": "Terumo Neuro, Chaperon MM1333 WW 05/23, Single GC595ST (manufacturer data).",
+    "stryker": "Stryker Japan, Excelsior SL-10, 21000BZY00720000 (manufacturer data).",
+    "takashima": "Takashima et al. (2017), doi:10.1299/jbse.17-00181, section 2.2 and Table 2.",
+}
+
+# Manufacturer OD and ID in mm. Use their metric columns, not rounded inch conversions.
+_CATHETER_SPECS = {
+    "chaperon-5f": ("Chaperon 5F STR", 1.68, 1.50, "chaperon"),
+    "sl-10": ("Excelsior SL-10", .56, .42, "stryker"),
+}
+
+
+def catheter_sheet(catheter: str) -> dict:
+    """The straight-rest distal section used by paired TreeNavEnv, not a full shaft."""
+    from lumen.catheter import CATHETERS
+
+    if catheter not in CATHETERS:
+        raise ValueError(f"unknown catheter {catheter!r}; choose from {sorted(CATHETERS)}")
+    p = CATHETERS[catheter]
+    rows = []
+    sources = {}
+
+    # Specifications and derived inputs are not independent range checks.
+    def row(key, label, value, unit, reference=None, basis="model parameter", note=""):
+        published = []
+        if reference:
+            name, number, src = reference
+            sources[src] = _CATHETER_SOURCES[src]
+            published.append({"catheter": name, "value": number, "source": src})
+        rows.append({"quantity": key, "label": label, "lumen": value, "unit": unit,
+                     "basis": basis, "published": published,
+                     "within_published_range": None, "note": note})
+
+    spec = _CATHETER_SPECS.get(catheter)
+    for i, (side, radius) in enumerate((("outer", p.outer_radius_mm), ("inner", p.inner_radius_mm))):
+        row(f"{side}_diameter_mm", f"Distal {side} diameter", 2 * radius, "mm",
+            (spec[0], spec[i + 1], spec[3]) if spec else None,
+            "manufacturer data" if spec else "model parameter")
+    sl = catheter == "sl-10"
+    row("distal_ei_nmm2", "Flexural rigidity EI, uniform along simulated length",
+        flexural_rigidity_nmm2(p.bend_stiffness), "N*mm^2",
+        ("SL-10 equivalent EI (derived)", .425 * 2.5, "takashima") if sl else None,
+        "derived model parameter" if sl else "model parameter",
+        "Takashima: 0.425 N mm/rad times 2.5 mm interior spacing, not a direct EI reading."
+        if sl else "")
+    row("bore_friction", "Friction coefficient against the wire", p.bore_friction, "")
+    return {
+        "catheter": catheter, "bend_stiffness_solver": p.bend_stiffness,
+        "segment_mm": SEGMENT_MM, "device_force_n_per_solver_unit": DEVICE_FORCE_N,
+        "rows": rows, "sources": sources,
+        "assumptions": ["Straight at rest. The distal dimensions and stiffness apply at every "
+                        "simulated joint. The wire must be narrower than the bore."],
+    }
+
+
 def wire_sheet(wire: str) -> dict:
     """The data sheet for one of ``tree_nav.WIRES``: Lumen's value next to published ones."""
     from lumen.envs.tree_nav import WALL_FRICTION, WIRE_GRADE, WIRES
@@ -217,21 +273,30 @@ def wire_sheet(wire: str) -> dict:
 
 
 def format_sheet(sheet: dict) -> str:
-    """A plain-text rendering of ``wire_sheet`` for the terminal."""
-    lines = [f"Lumen wire {sheet['wire']!r}: {sheet['diameter_mm']:.2f} mm "
-             f"({sheet['diameter_in']:.3f} in), bending stiffness {sheet['bend_stiffness_solver']:g} "
-             f"solver units per {sheet['segment_mm']:g} mm joint"
-             + ("" if not sheet.get("bend_grade") else
-                f" at the tip, rising {sheet['bend_grade']['factor']:g}x from "
-                f"{sheet['bend_grade']['soft_mm']:g} to {sheet['bend_grade']['full_mm']:g} mm back")]
+    """A plain-text rendering of a wire or catheter sheet for the terminal."""
+    kind = "catheter" if "catheter" in sheet else "wire"
+    if kind == "catheter":
+        lines = [f"Lumen catheter {sheet['catheter']!r}: bending stiffness "
+                 f"{sheet['bend_stiffness_solver']:g} solver units per {sheet['segment_mm']:g} mm joint"]
+    else:
+        lines = [f"Lumen wire {sheet['wire']!r}: {sheet['diameter_mm']:.2f} mm "
+                 f"({sheet['diameter_in']:.3f} in), bending stiffness {sheet['bend_stiffness_solver']:g} "
+                 f"solver units per {sheet['segment_mm']:g} mm joint"
+                 + ("" if not sheet.get("bend_grade") else
+                    f" at the tip, rising {sheet['bend_grade']['factor']:g}x from "
+                    f"{sheet['bend_grade']['soft_mm']:g} to {sheet['bend_grade']['full_mm']:g} mm back")]
     for r in sheet["rows"]:
         pub = "; ".join(
-            f"{p['wire']} {p['value'][0]:g}-{p['value'][1]:g}" if isinstance(p["value"], list)
-            else f"{p['wire']} {p['value']:g}" for p in r["published"]) or "none"
+            f"{p[kind]} {p['value'][0]:g}-{p['value'][1]:g}" if isinstance(p["value"], list)
+            else f"{p[kind]} {p['value']:g}" for p in r["published"]) or ("none found" if kind == "catheter" else "none")
         verdict = {True: "in range", False: "OUT of range", None: ""}[r["within_published_range"]]
-        lines.append(f"  {r['label']}: Lumen {r['lumen']:.4g} {r['unit']} ({r['basis']}"
+        precision = 6 if kind == "catheter" else 4
+        value = f"{r['lumen']:.{precision}g} {r['unit']}".rstrip()
+        lines.append(f"  {r['label']}: Lumen {value} ({r['basis']}"
                      f"{', ' + verdict if verdict else ''})")
         lines.append(f"      published: {pub}")
+        if kind == "catheter":
+            lines.extend(f"      {sheet['sources'][p['source']]}" for p in r["published"])
         if r["note"]:
             lines.append(f"      {r['note']}")
     lines.append("  Modelling limits:")

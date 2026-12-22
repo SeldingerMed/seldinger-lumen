@@ -14,7 +14,7 @@ Legend: ✅ supported, ⚠️ supported with stated limits, 🚧 intentionally b
 | Finite clot deformation/damage | ✅ | ✅ with `FlowField`/device coupling | none for batched clot alone | — |
 | Coaxial guidewire + catheter assembly | ✅ | ✅ | none | — |
 | Axial friction in a coupled catheter | ✅ | ✅ per assembly | `bore_friction` must be finite, non-negative and fit in float32 | The raw solver defaults to 0. Paired navigation uses 0.1 (model parameter). |
-| `TreeNavEnv` with `catheter="straight"` | ✅ | 🚧 | `NotImplementedError: batched TreeNavEnv navigation is not supported` | Independent hand paths, per-rod wall readings and [mean wire drag in newtons](WIRE_DATA.md#force-to-advance-the-wire) are single-case only. |
+| `TreeNavEnv` with a [catheter](WIRE_DATA.md#catheter-presets) (`straight`, `chaperon-5f`, `sl-10` or custom) | ✅ | 🚧 | `NotImplementedError: batched TreeNavEnv navigation is not supported` | Independent hand paths, per-rod wall readings and [mean wire drag in newtons](WIRE_DATA.md#force-to-advance-the-wire) are single-case only. |
 | Stent-retriever capture/slip/fragmentation | ✅ | ✅ with `FlowField`/clot coupling | `batched stent-retriever retrieval requires the 1-D FlowField coupling path` for non-`FlowField` batched sims | — |
 | Vascular-tree contact | ✅ | ✅ | none | — |
 | Tree + sim-level `lumen_field` | 🚧 | 🚧 | `tree contact takes R0 from each edge's lumen field` | [#55](https://github.com/SeldingerMed/seldinger-lumen/issues/55) |

@@ -191,7 +191,7 @@ package keeps both integrations optional.
 - Simulator/phantom/device deployment interface with fail-closed safety envelopes and
   force/torque benchtop validation ([protocol](docs/DEPLOYMENT.md)).
 
-For Lumen's guidewires next to published measurements of real ones (`lumen wires`), see [Wire data](docs/WIRE_DATA.md).
+`lumen wires` lists guidewires and catheters beside their sources. See [wire data](docs/WIRE_DATA.md) and [catheter presets](docs/WIRE_DATA.md#catheter-presets) for the straight 5F guide (`chaperon-5f`) and microcatheter (`sl-10`).
 
 To plug in an agent or a frontier model (tools, fluoroscopy frames, MCP, a zero-shot benchmark with a spending cap), see [Agents](docs/AGENT.md).
 

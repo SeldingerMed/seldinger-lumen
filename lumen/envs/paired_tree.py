@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from lumen.catheter import STRAIGHT, Catheter
+from lumen.catheter import CATHETERS, Catheter
 from lumen.core.frame import CenterlineFrame
 from lumen.core.tree import is_open_entry
 from lumen.wire_data import SEGMENT_MM, device_force_n
@@ -64,13 +64,15 @@ class PairedDrive:
     spacing = SEGMENT_MM
 
     def __init__(self, env, catheter):
-        if isinstance(catheter, str) and catheter == "straight":
-            catheter = STRAIGHT
+        if isinstance(catheter, str):
+            catheter = CATHETERS.get(catheter)
         if not isinstance(catheter, Catheter):
-            raise ValueError("catheter must be None, 'straight' or a Catheter profile")
+            raise ValueError(f"catheter must be None, one of {sorted(CATHETERS)} or a Catheter profile")
         self.profile = catheter
         if not 0 < env.device_radius_mm < catheter.inner_radius_mm:
-            raise ValueError("wire must fit inside catheter inner radius")
+            raise ValueError("wire radius must be positive and below catheter inner radius: "
+                             f"wire diameter {2 * env.device_radius_mm:g} mm, "
+                             f"bore {2 * catheter.inner_radius_mm:g} mm")
         if not np.isfinite(env.safety_max_pen) or env.safety_max_pen < 0:
             raise ValueError("paired navigation needs a finite, non-negative safety limit")
         if env.wire_nodes < self.MIN_NODES:
