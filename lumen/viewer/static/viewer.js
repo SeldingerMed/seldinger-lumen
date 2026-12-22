@@ -386,12 +386,17 @@
   }
 
   function drawCatheter(cam) {
-    // A paired safety stop may be a bore conflict. Keep the rods identifiable.
-    drawSurface(catheterObj, cam, [1, 0.66, 0.12], 0.95, 0.65);
-    drawSurface(bandObj, cam, [1, 0.98, 0.82], 1, 0.9);
+    const bad = wallWarning(frames[st.frame].catheter);
+    drawSurface(catheterObj, cam, bad ? [1, 0.22, 0.12] : [1, 0.66, 0.12], 0.95, 0.65);
+    drawSurface(bandObj, cam, bad ? [1, 0.52, 0.49] : [1, 0.98, 0.82], 1, 0.9);
+  }
+  // Preserve the viewer's 1 mm display cue, independent of the solver's
+  // safety limit. A bore conflict alone is not evidence of wall contact.
+  function wallWarning(rod) {
+    return rod.overlap_mm > 1.0;
   }
   function wireWarning(f) {
-    return !paired && f.overlap_mm > 1.0;
+    return wallWarning(paired ? f.wire : f);
   }
   function draw3d(vp, hasWire) {
     gl.viewport(...vp); gl.scissor(...vp);
@@ -475,7 +480,8 @@
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.uniform1i(FLUORO.u.uT, 0);
     // Keep the shaft visible through overlapping branches in the paired close-up.
-    gl.uniform1f(FLUORO.u.uContrast, st.contrast ? (paired ? 0.23 : 1) : (paired ? 0.035 : 0.12));
+    const close = paired && st.follow;
+    gl.uniform1f(FLUORO.u.uContrast, st.contrast ? (close ? 0.23 : 1) : (close ? 0.035 : 0.12));
     gl.uniform1f(FLUORO.u.uTime, time * 0.001);
     gl.uniform2fv(FLUORO.u.uRes, [vp[2], vp[3]]);
     gl.uniform1f(FLUORO.u.uScale, 300 / st.carm.field);
@@ -516,7 +522,7 @@
     const ov = $("overlap");
     ov.textContent = `wall overlap ${f.overlap_mm.toFixed(2)} mm`;
     if (paired) ov.title = `Wall overlap: wire ${f.wire.overlap_mm} mm, catheter ${f.catheter.overlap_mm} mm`;
-    ov.className = wireWarning(f) ? "warn" : "";
+    ov.className = wireWarning(f) || (paired && wallWarning(f.catheter)) ? "warn" : "";
     wireHud(f);
     $("play").textContent = st.playing ? "Pause" : "Play";
   }
