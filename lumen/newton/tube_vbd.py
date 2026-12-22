@@ -594,6 +594,11 @@ class TubeVBDSolver(SolverVBD):
         self._tube_body_radius = _wp.array(body_radii, dtype=_wp.float32, device=dev)
         self._tube_enabled = True
 
+    @property
+    def bore_clearance(self):
+        """Allowed centre offset for a wire with coaxial coupling enabled."""
+        return self._coax_r_inner
+
     def set_coaxial_coupling(self, gw_body_ids, cath_body_ids, r_inner,
                              kappa=2.0e3, d_hat=0.3, two_way=True, gw_radius=0.0,
                              n_envs=1, n_gw_per_env=None, n_cath_per_env=None,
@@ -772,7 +777,10 @@ class TubeVBDSolver(SolverVBD):
         mask[wire] = 1
         mask[catheter] = 2
         self._tree_wire_mask.assign(mask)
-        self._tree_deposits = wp.zeros(3 * self._tree_wall_load.size, dtype=wp.float32, device=self.device)
+        cells = self._tree_wall_load.size
+        self._tree_deposits = wp.zeros(3 * cells, dtype=wp.float32, device=self.device)
+        # HGO, wall statistics and contact share the first grid.
+        self._tree_wall.wall_load = self._wall_load = self._tree_wall_load = self._tree_deposits[:cells]
 
     def rod_loads(self):
         """Converged wire and catheter grids for the latest solver substep."""
@@ -799,8 +807,6 @@ class TubeVBDSolver(SolverVBD):
 
     def step(self, state_in, state_out, control, contacts, dt):
         super().step(state_in, state_out, control, contacts, dt)
-        if getattr(self, "_tree_enabled", False) and self._tree_deposits is not self._tree_wall_load:
-            wp.copy(self._tree_wall_load, self._tree_deposits, count=self._tree_wall_load.size)
         self._record_wall_load_stats(dt)
         # staggered HGO co-sim: relax the shared-R wall to the contact load it just saw
         if getattr(self, "_tube_enabled", False) and self._tube_deformable:

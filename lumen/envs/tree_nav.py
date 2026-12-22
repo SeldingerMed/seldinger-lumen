@@ -27,7 +27,7 @@ from lumen.envs.nav_gym import (
 )
 from lumen.envs.paired_tree import PairedDrive
 from lumen.hardware import detect_device
-from lumen.wire_data import device_force_n
+from lumen.wire_data import SEGMENT_MM as WIRE_SEG_MM, device_force_n
 
 try:
     from gymnasium import spaces
@@ -54,7 +54,6 @@ def _route_polyline(tree: VascularTree, route: list[int], start_node: str):
     return np.concatenate(pts_all, axis=0)
 
 
-WIRE_SEG_MM = 2.0            # the simulated wire's segment length
 AIM_MIN_TURN_DEG = 15.0      # a route join turning less than this is the vessel running on
 
 
@@ -167,7 +166,8 @@ class TreeNavEnv:
                  wall_friction: float = WALL_FRICTION, *, catheter=None, n_envs=1):
         """Set ``catheter="straight"`` or pass a ``lumen.envs.paired_tree.Catheter``
         for a wire and catheter in one tree. The action then takes four values in
-        [-1, 1]: wire feed and turn, then catheter feed and turn. The two entries
+        [-1, 1]: wire feed and turn, then catheter feed and turn. The pair requires
+        finite, non-negative ``feed_stop_pen_mm`` (no opt-out). The two entries
         in info named wire and catheter report vessel overlap in mm and force in N.
 
         ``density`` is the wire's mass per cubic millimetre in the solver's units (None
@@ -376,7 +376,7 @@ class TreeNavEnv:
             self.action_space = spaces.Box(-1.0, 1.0, (4 if catheter is not None else 2,), np.float32)
             self.observation_space = spaces.Box(-np.inf, np.inf, (5,), np.float32)
         if catheter is not None:
-            self._pair = PairedDrive(self, catheter, WIRE_SEG_MM)
+            self._pair = PairedDrive(self, catheter)
         self.reset()
 
     def _route_seed(self, s_nodes: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -862,14 +862,7 @@ class TreeNavEnv:
                 self.sim.step(dt=dt, substeps=self._solver_substeps(dt),
                               insertion=piece, twist=(turn / n if free else 0.0))
                 self._hub_turn += turn / n if free else 0.0
-                if hasattr(self.sim, "wall_load_max"):
-                    split["load"] = max(split["load"], float(self.sim.wall_load_max()))
-                if hasattr(self.sim, "wall_pressure_max"):
-                    split["pressure"] = max(split["pressure"], float(self.sim.wall_pressure_max()))
-                if hasattr(self.sim, "wall_load_impulse"):
-                    split["impulse"] += float(self.sim.wall_load_impulse())
-                if hasattr(self.sim, "wall_load_grid"):     # the largest total over the pieces
-                    split["sum"] = max(split["sum"], float(np.sum(self.sim.wall_load_grid())))
+                self._accumulate_wall(split)
         else:
             dt = 5e-3 * self.substeps
             self.sim.step(dt=dt, substeps=self._solver_substeps(dt), insertion=insertion, twist=turn)
@@ -883,7 +876,17 @@ class TreeNavEnv:
             self._record_base_path()
         return self._finish_step(twist, split)
 
-    def _finish_step(self, twist, split):
+    def _accumulate_wall(self, split):
+        if hasattr(self.sim, "wall_load_max"):
+            split["load"] = max(split["load"], float(self.sim.wall_load_max()))
+        if hasattr(self.sim, "wall_pressure_max"):
+            split["pressure"] = max(split["pressure"], float(self.sim.wall_pressure_max()))
+        if hasattr(self.sim, "wall_load_impulse"):
+            split["impulse"] += float(self.sim.wall_load_impulse())
+        if hasattr(self.sim, "wall_load_grid"):     # the largest total over the pieces
+            split["sum"] = max(split["sum"], float(np.sum(self.sim.wall_load_grid())))
+
+    def _finish_step(self, twist, split, *, bore_conflict=False):
         # route progress: tracked step to step, so a reading that jumped further on than the
         # tip can travel since it was last seen in the route went through a wall. A reading
         # behind the last place is believed however far back: the tip is inside a route
@@ -914,10 +917,10 @@ class TreeNavEnv:
         progress = self._prev - dist
         reward = (progress if on_route else -0.1) - 0.5 * f["max_pen"] - 0.01
         self._prev = dist
-        unsafe = bool(f["max_pen"] > getattr(self, "safety_max_pen", 0.3))
-        success = bool(dist <= self.success_tol and on_route)
+        unsafe = bore_conflict or bool(f["max_pen"] > getattr(self, "safety_max_pen", 0.3))
+        success = not bore_conflict and bool(dist <= self.success_tol and on_route)
         safe_success = bool(success and not unsafe)
-        terminated = bool(success or (unsafe and getattr(self, "terminate_on_unsafe", False)))
+        terminated = bore_conflict or bool(success or (unsafe and getattr(self, "terminate_on_unsafe", False)))
         if success:
             reward += 10.0
         if unsafe:

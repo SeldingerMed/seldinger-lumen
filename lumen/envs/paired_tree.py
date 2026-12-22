@@ -1,27 +1,12 @@
 """Independent hands for a guidewire inside a straight-rest catheter on a tree."""
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 import numpy as np
 
+from lumen.catheter import STRAIGHT, Catheter
 from lumen.core.frame import CenterlineFrame
 from lumen.core.tree import is_open_entry
-from lumen.wire_data import device_force_n
-
-
-@dataclass(frozen=True)
-class Catheter:
-    """Straight catheter. Dimensions (mm) and solver stiffnesses are model parameters."""
-    inner_radius_mm: float = .5
-    outer_radius_mm: float = .65
-    stretch_stiffness: float = 2.e4
-    bend_stiffness: float = 150.
-
-    def __post_init__(self):
-        values = (self.inner_radius_mm, self.outer_radius_mm, self.stretch_stiffness, self.bend_stiffness)
-        if not all(np.isfinite(x) and x > 0 for x in values) or self.inner_radius_mm >= self.outer_radius_mm:
-            raise ValueError("catheter needs positive finite stiffnesses and 0 < inner radius < outer radius")
+from lumen.wire_data import SEGMENT_MM, device_force_n
 
 
 def shared_length(wire, cath, clearance):
@@ -42,6 +27,8 @@ def shared_length(wire, cath, clearance):
         z = (wire - center) @ inward
         dz = np.diff(z)
         t = np.divide(-z[:-1], dz, out=np.zeros_like(dz), where=dz != 0)
+        if np.any(np.linalg.norm(wire[z == 0] - center, axis=1) > clearance):
+            return 0.
         crosses = (dz != 0) & (t >= 0) & (t <= 1)
         rim = a[crosses] + t[crosses, None] * v[crosses]
         if np.any(np.linalg.norm(rim - center, axis=1) > clearance):
@@ -74,15 +61,15 @@ def shared_length(wire, cath, clearance):
 class PairedDrive:
     MIN_NODES = 10
 
-    def __init__(self, env, catheter, spacing):
+    spacing = SEGMENT_MM
+
+    def __init__(self, env, catheter):
         if isinstance(catheter, str) and catheter == "straight":
-            catheter = Catheter()
+            catheter = STRAIGHT
         if not isinstance(catheter, Catheter):
             raise ValueError("catheter must be None, 'straight' or a Catheter profile")
         self.profile = catheter
-        self.spacing = spacing
-        self.clearance = catheter.inner_radius_mm - env.device_radius_mm
-        if not 0 < self.clearance < catheter.inner_radius_mm:
+        if not 0 < env.device_radius_mm < catheter.inner_radius_mm:
             raise ValueError("wire must fit inside catheter inner radius")
         if not np.isfinite(env.safety_max_pen) or env.safety_max_pen < 0:
             raise ValueError("paired navigation needs a finite, non-negative safety limit")
@@ -134,7 +121,7 @@ class PairedDrive:
         sim.solver.set_actuation_rail(sim.body_positions())
         sim.solver.set_actuation_rail(sim.catheter_positions(), catheter=True)
         self.feeds = [0., 0.]
-        self.turns = [0., 0.]
+        self.cath_turn = 0.
         path = list(env._base_path)
         if is_open_entry(env.tree, env.start_node):
             # The proximal tail can leave an open inlet. Retain at least
@@ -151,7 +138,7 @@ class PairedDrive:
 
     def _span(self, sim):
         return shared_length(sim.body_positions().astype(float), sim.catheter_positions().astype(float),
-                             self.clearance)
+                             sim.solver.bore_clearance)
 
     def _rail(self, env, i, pos, guide, piece):
         # Drive only the hand. A single substep needs at most the next
@@ -161,12 +148,27 @@ class PairedDrive:
         # Retain curvature: the actuator transports the hand's orientation
         # by the change in tangent along the rail. A two-point rail fixes
         # the orientation in world space, buckling the shaft at a bend.
-        behind = [q for q in path[-3:] if np.linalg.norm(q - p) > 1.e-4]
+        # A pull can span many short pushes. Build enough rail for its
+        # arc length and commit the passed vertices only if it proceeds.
+        behind = []
+        distance = 0.
+        keep = len(path)
+        for j in range(len(path) - 1, -1, -1):
+            q = path[j]
+            gap = np.linalg.norm(q - (behind[-1] if behind else p))
+            if gap > 0.:
+                behind.append(q)
+                distance += gap
+            if distance <= -piece:
+                keep = j
+            if distance >= -piece and len(behind) >= 2:
+                break
+        behind.reverse()
         ahead = pos[1:4]
         if i == 1:
             axis = CenterlineFrame(guide)
             foot = axis.project(p)
-            if foot.d <= self.clearance and foot.s + self.spacing <= axis.length:
+            if foot.d <= env.sim.solver.bore_clearance and foot.s + self.spacing <= axis.length:
                 s = foot.s + self.spacing * np.arange(1, 4)
                 s = s[s <= axis.length]
                 ahead = np.column_stack([np.interp(s, axis.cum_s, x) for x in guide.T])
@@ -178,12 +180,9 @@ class PairedDrive:
             if over > 0:
                 q = q - over * np.asarray(pr.e_r)
             points.append(q)
-        if piece < 0 and not behind:
-            piece = 0.
-        if piece < 0:
-            piece = max(piece, -np.linalg.norm(behind[-1] - p))
+        piece = max(piece, -distance)
         env.sim.solver.set_actuation_rail(behind + [p] + points, catheter=bool(i))
-        return float(piece)
+        return float(piece), keep
 
     def _stop(self, env, i):
         vel = env.sim.state_0.body_qd
@@ -208,7 +207,7 @@ class PairedDrive:
         conflict = False
         for k in range(n + 1):
             if not self._finite(sim):
-                return self._failed(env, peaks, loads, totals, diverged=True)
+                return self._failed(env, peaks, loads, totals)
             pen = np.array([env._contain(), env._contain(catheter=True)])
             peaks = np.maximum(peaks, pen)
             span = self._span(sim)
@@ -222,12 +221,15 @@ class PairedDrive:
             axis = cath[-1] - cath[-2]
             lead = (wire[-1] - cath[-1]) @ axis / np.linalg.norm(axis)
             moves, twists = feed.copy(), turn.copy()
+            keep = [0, 0]
             for i, rod in enumerate((wire, cath)):
-                if pen[i] > env.feed_stop_pen_mm:
+                if peaks[i] > env.feed_stop_pen_mm:
                     moves[i] = min(0., moves[i])
                     twists[i] = 0.
                 if moves[i] > 0:
-                    tip = self.tip if i else env._tip_s
+                    tip = env._route_s(cath[-1], near=self.tip) if i else guide
+                    if tip is None:
+                        tip = self.tip if i else env._tip_s
                     stop = env.L - min(1., .5 * env.success_tol)
                     base = env.route_frame.project(rod[0]).s
                     moves[i] = min(moves[i], max(0., stop - max(tip, base)))
@@ -244,49 +246,50 @@ class PairedDrive:
                     if env._hand_strain(catheter=bool(i)) * np.sign(moves[i]) < -env.grip_strain:
                         moves[i] = 0.
                 if moves[i] or twists[i]:
-                    moves[i] = self._rail(env, i, rod, wire, moves[i])
-            # A withdrawal that shortens the shared span must not lock
-            # out re-insertion (or backing up the catheter).
-            relative = moves[0] - moves[1]
-            if abs(relative) > span - self.spacing and relative * lead > 0:
-                moves[:] = 0.
-            for i, rod in enumerate((wire, cath)):
+                    moves[i], keep[i] = self._rail(env, i, rod, wire, moves[i])
+            # With the tip inside, a wire pull loses engagement. Once
+            # the tip is out, it is the wire base that can leave through
+            # the exit. Never block the other hand's corrective motion.
+            direction = 1 if lead > 0 else -1
+            if direction * (moves[0] - moves[1]) > span - self.spacing:
+                if direction * moves[0] > 0:
+                    moves[0] = 0.
+                if direction * moves[1] < 0:
+                    moves[1] = 0.
+            for i in range(2):
                 if env.quasi_static and np.sign(moves[i]) != self.feeds[i]:
                     self._stop(env, i)
                 self.feeds[i] = np.sign(moves[i])
-                path = self.paths[i]
-                if moves[i] < 0 and len(path) > 1 and np.linalg.norm(path[-1] - rod[0]) < 1.e-4:
-                    path.pop()
+
             sim.step(dt=dt / n, substeps=1, insertion=moves[0], twist=twists[0],
                      insertion_cath=moves[1], twist_cath=twists[1])
+            env._hub_turn += twists[0]
+            self.cath_turn += twists[1]
             for i, ids in enumerate(self.ids):
-                self.turns[i] += twists[i]
-                if moves[i] > 0:
+                if moves[i] < 0:
+                    del self.paths[i][keep[i]:]
+                if moves[i]:
                     self.paths[i].append(sim.state_0.body_q.numpy()[ids[0], :3].astype(float))
                 if env.quasi_static and not moves[i] and not twists[i]:
                     self._stop(env, i)
-            env._hub_turn = self.turns[0]
             loads = np.maximum(loads, sim.solver.rod_loads().max(axis=1))
-            totals["load"] = max(totals["load"], sim.wall_load_max())
-            totals["pressure"] = max(totals["pressure"], sim.wall_pressure_max())
-            totals["sum"] = max(totals["sum"], sim.wall_load_grid().sum())
-            totals["impulse"] += sim.wall_load_impulse()
-        if conflict:
-            return self._failed(env, peaks, loads, totals, diverged=False)
+            env._accumulate_wall(totals)
         ts = env._route_s(sim.catheter_positions()[-1], near=self.tip)
         if ts is not None and ts <= self.tip + env._progress_cap:
             self.tip = ts
         env._step_pen = float(peaks.max())
-        result = env._finish_step(float(a[1]), totals)
+        result = env._finish_step(float(a[1]), totals, bore_conflict=conflict)
         if result[-1].get("diverged"):
-            return self._failed(env, peaks, loads, totals, diverged=True)
+            return self._failed(env, peaks, loads, totals)
+        if conflict:
+            result[-1].update(bore_conflict=True, diverged=False)
         self._metrics(env, result[-1], peaks, loads)
         return result
 
-    def _failed(self, env, peaks, loads, totals, diverged):
+    def _failed(self, env, peaks, loads, totals):
         result = env._diverged()
         info = result[-1]
-        info.update(diverged=diverged, bore_conflict=not diverged, max_pen=float(peaks.max()),
+        info.update(diverged=True, bore_conflict=False, max_pen=float(peaks.max()),
                     unsafe=True, safe_success=False, wall_load_max=float(totals["load"]),
                     wall_load_sum=float(totals["sum"]), wall_pressure_max=float(totals["pressure"]),
                     wall_load_impulse=float(env._wall_load_impulse + totals["impulse"]),
@@ -297,4 +300,5 @@ class PairedDrive:
     def _metrics(self, env, info, peaks, loads):
         for i, name in enumerate(("wire", "catheter")):
             info[name] = dict(max_pen=float(peaks[i]), wall_force_n=device_force_n(float(loads[i])),
-                              hub_turn=float(self.turns[i]), tip_mm=float(self.tip if i else env._tip_s))
+                              hub_turn=float(self.cath_turn if i else env._hub_turn),
+                              tip_mm=float(self.tip if i else env._tip_s))

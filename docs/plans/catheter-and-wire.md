@@ -87,11 +87,12 @@ along a line. Subdivision tightens the bound. The test also computes the
 actual line-plane intersection, so a loose upper bound cannot by itself
 establish a rim failure. The regression now checks the full span and
 both openings through all three cycles. On the corrected CPU run, the
-largest distal offset was 0.211171 mm. The full shared span stayed within
-0.246 mm over all 241 poses.
+largest distal offset was 0.211200 mm. The full shared span stayed within
+0.247 mm over all 241 poses.
 
 The solver samples each wire segment straddling either moving end plane.
-A node on the plane owns that sample once. The radial reaction acts on
+As a crossing approaches a node, the shaft contribution fades to avoid
+counting the same load twice. A node on the plane owns that sample once. The radial reaction acts on
 the rim and, with opposite sign, on both wire nodes in proportion to their
 interpolation weights. Both rods receive it before the first body group
 moves. Neither opening applies axial friction. This is a model of threaded rods:
@@ -125,13 +126,16 @@ profile must have positive finite parameters and leave clearance for the wire.
 The paired barrier starts at most 0.2 mm before contact, capped at 50% of the
 available clearance. The wire still has to fit inside the full shared length.
 
+The pair requires a finite, non-negative `feed_stop_pen_mm`. Only the single
+wire supports `None`. A stop holds for the rest of the action on that rod.
 The pair needs at least ten wire nodes. Three segments extend beyond each
 end of the catheter at setup. Starting both hands together let the fixed wire
 base pin the moving catheter at the first bend. The proximal tail leaves the
 wire hand outside the bore. The seed smooths the first six segments, then the
 rods settle together. Reset restores both poses. Each hand follows a separate
 rail and withdraws over its own path. The catheter hand follows the wire; the
-wire hand follows its own shaft. The contact solve guides the free tips. The original support gap still stops
+wire hand follows its own shaft. The contact solve guides the free tips.
+The original support gap still stops
 the wire hand behind a caught tip: the shared length alone cannot prevent
 both hands pushing together against an obstruction.
 

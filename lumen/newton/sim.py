@@ -21,6 +21,7 @@ import numpy as np
 import warp as wp
 import newton
 
+from lumen.catheter import STRAIGHT
 from lumen.core.frame import CenterlineFrame
 from lumen.newton.tube_vbd import TubeVBDSolver
 from lumen.newton.forces import add_world_force, add_body_forces, actuate_bases
@@ -40,10 +41,10 @@ class NewtonGuidewireSim:
                  clot_segment=None, clot_height: float = 1.6, clot_params=None,
                  stentriever=None, aneurysm=None, flow_diverter=None, n_envs: int = 1,
                  vbd_iterations: int = 10, device: str | None = None,
-                 catheter_points=None, catheter_radius: float = 0.65,
-                 catheter_stretch_stiffness: float = 2.0e4,
-                 catheter_bend_stiffness: float = 1.5e2,
-                 couple_coaxial: bool = True, catheter_inner_radius: float = 0.5,
+                 catheter_points=None, catheter_radius: float = STRAIGHT.outer_radius_mm,
+                 catheter_stretch_stiffness: float = STRAIGHT.stretch_stiffness,
+                 catheter_bend_stiffness: float = STRAIGHT.bend_stiffness,
+                 couple_coaxial: bool = True, catheter_inner_radius: float = STRAIGHT.inner_radius_mm,
                  coax_kappa: float = 2.0e3, coax_d_hat: float = 0.1,
                  coax_two_way: bool = True, tree=None, route_centerline=None, *,
                  rest_points=None, bend_grade=None):
@@ -221,8 +222,9 @@ class NewtonGuidewireSim:
         self.contacts = self.model.contacts()
         self.body_ids = wp.array(np.array(self._contact_bodies, dtype=np.int32),  # forces on both rods
                                  dtype=wp.int32, device=self.device)
-        self._guidewire_body_ids = wp.array(np.array(self.bodies, dtype=np.int32),
-                                            dtype=wp.int32, device=self.device)
+        if not (self.coaxial and couple_coaxial):
+            self._guidewire_body_ids = wp.array(np.array(self.bodies, dtype=np.int32),
+                                                dtype=wp.int32, device=self.device)
         # cache wall s-grid for aneurysm interp (fixed per sim; avoids recompute in hot path)
         w = getattr(self.solver, "_wall", None)
         self._s_grid = np.linspace(0.0, w.s_max, w.n_s) if w is not None else None
@@ -253,6 +255,7 @@ class NewtonGuidewireSim:
                                                  n_gw_per_env=self.n_per_env,
                                                  n_cath_per_env=self.n_cath_per_env,
                                                  n_assembly_per_env=self.n_per_env_contact)
+                self._guidewire_body_ids = self.solver._coax_gw_ids
         self.flow = flow                 # optional NewtonFlow (lumped) or FlowField (1-D)
         if self._flow_is_field:
             # Bind the FlowField to this sim's batch/device. Its device arrays are

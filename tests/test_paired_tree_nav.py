@@ -93,12 +93,24 @@ def test_independent_controls_reset_and_guide_stop():
 def test_bad_pair_before_solver_construction():
     from lumen.assets.procedural import straight_tube
     from lumen.envs.tree_nav import TreeNavEnv
+    assert TreeNavEnv(straight_tube(), device="cpu", feed_stop_pen_mm=None).feed_stop_pen_mm is None
+    with pytest.raises(ValueError, match="finite non-negative feed_stop_pen_mm"):
+        _straight(feed_stop_pen_mm=None)
     with pytest.raises(NotImplementedError, match="batched"):
         _straight(n_envs=2)
     with pytest.raises(ValueError, match="inner radius"):
         _straight(device_radius_mm=.5)
     with pytest.raises(ValueError, match="at least"):
         TreeNavEnv(straight_tube(length=10.), catheter="straight")
+
+
+def test_coupling_owns_one_ordered_wire_index():
+    sim = _straight().sim
+    assert sim._guidewire_body_ids is sim.solver._coax_gw_ids
+    np.testing.assert_array_equal(sim._guidewire_body_ids.numpy(), sim.bodies)
+    # Callers cannot supply device ids that differ from the host mask.
+    with pytest.raises(TypeError, match="wire_ids_device"):
+        sim.solver.set_coaxial_coupling(sim.bodies, sim.cath_bodies, .5, wire_ids_device=sim.body_ids)
 
 
 def test_rails_do_not_steer_the_other_hand():
@@ -271,3 +283,99 @@ def test_conservative_chord_and_multiple_crossing_checks():
     w = np.array([[-1., 0., 0.], [3., 0., 0.], [1., 1., 0.]])
     assert shared_length(w[:2], c, .3) == pytest.approx(2.)
     assert shared_length(w, c, .3) == 0.
+
+
+def test_finite_bore_failure_keeps_the_real_route(monkeypatch):
+    env = _straight()
+    monkeypatch.setattr(env._pair, "_span", lambda sim: 0.)
+    obs, reward, done, _, info = env.step([0, 0, 0, 0])
+    assert done and info["unsafe"] and info["bore_conflict"] and not info["diverged"]
+    assert not info["off_route"] and info["route_s"] > 0 and info["dist"] < env.L
+    assert reward > -100 and np.any(obs) and not info["success"]
+
+
+def test_nonfinite_observation_takes_precedence_over_conflict(monkeypatch):
+    env = _straight()
+    monkeypatch.setattr(env._pair, "_span", lambda sim: 0.)
+    monkeypatch.setattr(env, "_obs", lambda f: np.full(5, np.nan))
+    info = env.step([0, 0, 0, 0])[-1]
+    assert info["diverged"] and info["unsafe"]
+
+
+def test_stop_reads_live_tip_and_latches_breach(monkeypatch):
+    from lumen.assets.procedural import straight_tube
+    from lumen.envs.tree_nav import TreeNavEnv
+    env = TreeNavEnv(straight_tube(length=19.5), catheter="straight", wire_nodes=10,
+                     device="cpu", tip_deg=0., settle_steps=0, max_insertion=4.)
+    env.step([1, 0, 0, 0])
+    assert env.sim.body_positions()[0, 2] < 3.
+    env.reset()
+    samples = iter([.25])
+    monkeypatch.setattr(env, "_contain", lambda *, catheter=False: 0. if catheter else next(samples, 0.))
+    info = env.step([.1, .1, 0, .1])[-1]
+    assert info["wire"]["hub_turn"] == 0.
+    assert info["catheter"]["hub_turn"] == pytest.approx(.1)
+
+
+def test_withdrawal_traverses_finely_sampled_history():
+    env = _straight()
+    env.step([.04, 0, .04, 0])
+    pos = env.sim.catheter_positions()[0]
+    env.step([0, 0, -.5, 0])
+    assert pos[2] - env.sim.catheter_positions()[0, 2] == pytest.approx(1., abs=.001)
+
+
+def test_near_disengagement_allows_corrective_motion():
+    env = _straight()
+    s = env.sim
+    # Wire entering from behind with its tip still inside the catheter.
+    q = s.state_0.body_q.numpy()
+    q[s.bodies, 2] -= 7.99
+    s.state_0.body_q.assign(q)
+    start = s.catheter_positions()[0, 2]
+    assert env._pair._span(s) == pytest.approx(2.01)
+    assert not env.step([-.5, 0, -.2, 0])[-1]["unsafe"]
+    assert s.catheter_positions()[0, 2] < start - .25
+    # With the wire threaded out past the distal end, it is the wire
+    # base nearing the exit. A further wire push now loses overlap.
+    env.reset()
+    q = s.state_0.body_q.numpy()
+    q[s.bodies, 2] += 7.99
+    s.state_0.body_q.assign(q)
+    assert env._pair._span(s) == pytest.approx(2.01)
+    assert not env.step([.5, 0, 0, 0])[-1]["unsafe"]
+    assert env._pair._span(s) >= 2.
+    assert not env.step([-.5, 0, 0, 0])[-1]["unsafe"]
+    assert env._pair._span(s) > 2.5
+
+
+def test_coplanar_link_outside_rim():
+    from lumen.envs.paired_tree import shared_length
+    c = np.array([[0., 0., 0.], [.1, 0., 0.], [.1, .5, 0.], [2., .5, 0.]])
+    w = np.array([[0., .5, 0.], [0., .1, 0.], [.1, .1, 0.]])
+    assert shared_length(w, c, .3) == 0.
+    w[0, 1] = .2
+    assert shared_length(w, c, .3) > 0
+
+
+@pytest.mark.parametrize("ids", [[0, 1, 2, 3], [0, 2, 1, 3]])
+def test_no_double_load_at_rim(ids):
+    # Two wire nodes, one just inside and the other just outside. Moving
+    # the inner node onto the rim must not abruptly halve the reaction.
+    with wp.ScopedDevice("cpu"):
+        for depth in (0., .00001, .5):
+            q = np.zeros((4, 7), np.float32)
+            q[:, 6] = 1.
+            q[ids, 2] = [4. - depth, 5., 0., 4.]
+            q[ids[:2], 0] = .4
+            f = wp.zeros(4, dtype=wp.vec3)
+            wp.launch(accumulate_coaxial_coupling, dim=2, inputs=[
+                wp.array(ids[:2], dtype=wp.int32),
+                wp.array(np.isin(np.arange(4), ids[:2]).astype(np.int32), dtype=wp.int32),
+                wp.array(q, dtype=wp.transform), wp.array(ids[2:], dtype=wp.int32),
+                2, 2, 4, .3, 100., .1, 1,
+            ], outputs=[f, wp.zeros(4, dtype=wp.mat33)])
+            if depth == .5:
+                assert f.numpy()[ids[1], 0] == pytest.approx(-20. / 3., abs=.001)
+            else:
+                assert f.numpy()[ids[3], 0] == pytest.approx(20., abs=.001)
