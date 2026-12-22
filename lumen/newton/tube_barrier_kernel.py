@@ -76,7 +76,51 @@ def accumulate_coaxial_coupling(
     c1 = wp.transform_get_translation(body_q[cath_ids[cath0 + 1]])
     cn = wp.transform_get_translation(body_q[cath_ids[cathN - 1]])
     cm = wp.transform_get_translation(body_q[cath_ids[cathN - 2]])
-    if wp.dot(p - c0, c1 - c0) < 0.0 or wp.dot(p - cn, cn - cm) > 0.0:
+    # One sample for every crossing, not just the first or last. A wire
+    # node exactly in the plane owns the sample instead of either edge.
+    # Use neighbours in rod order, including for interleaved body ids.
+    prev = bid
+    other = bid
+    if t > 0 and color_group[t - 1] // n_assembly_per_env == env:
+        prev = color_group[t - 1]
+    if t + 1 < color_group.shape[0] and color_group[t + 1] // n_assembly_per_env == env:
+        other = color_group[t + 1]
+    before = wp.transform_get_translation(body_q[prev])
+    q = wp.transform_get_translation(body_q[other])
+    shaft = float(1.0)
+    for end in range(2):
+        center = c0 if end == 0 else cn
+        axis = wp.normalize(c1 - c0) if end == 0 else wp.normalize(cn - cm)
+        rim_id = cath_ids[cath0] if end == 0 else cath_ids[cathN - 1]
+        z = wp.dot(p - center, axis)
+        # Fade the inside node's shaft sample as the intersection
+        # approaches that node from either side. The rim takes its place.
+        zb = wp.dot(before - center, axis)
+        if z * zb < 0.0:
+            shaft = wp.min(shaft, z / (z - zb))
+        zq = wp.dot(q - center, axis)
+        if z == 0.0 or z * zq < 0.0:
+            weight = float(0.0)
+            if z == 0.0:
+                shaft = 0.0
+            else:
+                weight = z / (z - zq)
+                shaft = wp.min(shaft, weight)
+            delta = p - center + weight * (q - p)
+            offset = delta - wp.dot(delta, axis) * axis
+            dist = wp.length(offset)
+            if dist > r_inner - d_hat:
+                normal = wp.normalize(offset)
+                reaction = (kappa * (dist - (r_inner - d_hat))) * normal
+                block = kappa * wp.outer(normal, normal)
+                wp.atomic_add(body_forces, bid, -(1.0 - weight) * reaction)
+                wp.atomic_add(body_forces, other, -weight * reaction)
+                wp.atomic_add(body_hessian_ll, bid, (1.0 - weight) * block)
+                wp.atomic_add(body_hessian_ll, other, weight * block)
+                if two_way == 1:
+                    wp.atomic_add(body_forces, rim_id, reaction)
+                    wp.atomic_add(body_hessian_ll, rim_id, block)
+    if shaft == 0.0 or wp.dot(p - c0, c1 - c0) < 0.0 or wp.dot(p - cn, cn - cm) > 0.0:
         return
     a = wp.transform_get_translation(body_q[cath_ids[bk]])
     b = wp.transform_get_translation(body_q[cath_ids[bk + 1]])
@@ -87,14 +131,14 @@ def accumulate_coaxial_coupling(
     er = radial / (r + 1.0e-9)
     dwall = r_inner - r                          # clearance to the catheter inner wall
     if dwall < d_hat:
-        bp = -kappa * (d_hat - dwall)            # compliant barrier, pulls inward (bp<0, er outward)
+        bp = -shaft * kappa * (d_hat - dwall)
         f = bp * er
-        body_forces[bid] = body_forces[bid] + f
-        body_hessian_ll[bid] = body_hessian_ll[bid] + kappa * wp.outer(er, er)
+        wp.atomic_add(body_forces, bid, f)
+        h = shaft * kappa * wp.outer(er, er)
+        wp.atomic_add(body_hessian_ll, bid, h)
         if two_way == 1:                         # catheter feels -f, split by the barycentric u,
             ca = cath_ids[bk]                    # WITH the Hessian (implicit, else it overshoots)
             cb = cath_ids[bk + 1]
-            h = kappa * wp.outer(er, er)
             wp.atomic_add(body_forces, ca, -(1.0 - bu) * f)
             wp.atomic_add(body_forces, cb, -bu * f)
             wp.atomic_add(body_hessian_ll, ca, (1.0 - bu) * h)
@@ -380,6 +424,12 @@ def accumulate_tree_barrier(
         body_forces[bid] = body_forces[bid] + bp * er
         body_hessian_ll[bid] = body_hessian_ll[bid] + bpp * wp.outer(er, er)
         fn = -bp
+        # Paired navigation appends two grids of the same shape: mask
+        # 1 is wire, 2 catheter. Keep the combined grid for the wall solve.
+        cells = R0_grid.shape[0]
+        if wall_load.shape[0] == 3 * cells:
+            owner = 2 if wire_mask[bid] == 2 else 1
+            wp.atomic_add(wall_load, owner * cells + cell, fn)
         wp.atomic_add(wall_load, cell, fn)
         if mu_across > 0.0 or mu_along > 0.0:
             v_lin = wp.spatial_top(body_qd[bid])         # linear velocity, as above

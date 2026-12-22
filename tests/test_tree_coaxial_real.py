@@ -133,18 +133,10 @@ def test_wire_then_catheter_on_neck_cta(neck_run):
     entry, interior, bound, rim = offsets.T
     assert entry.max() <= clearance
     assert interior.max() <= clearance
-    assert bound[:4 * STEPS + 1].max() <= clearance
-    assert rim[:4 * STEPS + 1].max() <= clearance
-    # An upper bound alone cannot prove a breach. Require the actual
-    # wire/exit-plane intersection to account for every over-limit reading.
-    over = bound > clearance
-    assert np.all(rim[over] > clearance)
-    np.testing.assert_allclose(bound[over], rim[over], rtol=0, atol=1e-12)
-    assert rim.max() < OUTER - (INNER - clearance)  # no escape through the outer surface
+    assert bound.max() <= clearance
+    assert rim.max() <= clearance
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="Node-only coupling misses the wire segment crossing the distal rim")
 def test_wire_fits_through_distal_opening(neck_run):
     _, offsets, clearance = neck_run
     assert offsets[:, 3].max() <= clearance

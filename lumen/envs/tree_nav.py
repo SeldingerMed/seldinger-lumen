@@ -25,8 +25,9 @@ from lumen.envs.nav_gym import (
     validate_action_scale,
     validate_boolean,
 )
+from lumen.envs.paired_tree import PairedDrive
 from lumen.hardware import detect_device
-from lumen.wire_data import device_force_n
+from lumen.wire_data import SEGMENT_MM as WIRE_SEG_MM, device_force_n
 
 try:
     from gymnasium import spaces
@@ -53,7 +54,6 @@ def _route_polyline(tree: VascularTree, route: list[int], start_node: str):
     return np.concatenate(pts_all, axis=0)
 
 
-WIRE_SEG_MM = 2.0            # the simulated wire's segment length
 AIM_MIN_TURN_DEG = 15.0      # a route join turning less than this is the vessel running on
 
 
@@ -90,10 +90,11 @@ def _wire_fit(length_mm: float) -> int:
     return int((length_mm - 1.0) // WIRE_SEG_MM) + 1
 
 
-def auto_guide_start(tree: VascularTree, route: list[int], start_node: str) -> str:
+def auto_guide_start(tree: VascularTree, route: list[int], start_node: str, *,
+                     min_nodes=MIN_WIRE_NODES) -> str:
     """Where the wire starts with the guide parked as an operator would (``GUIDE_AUTO_MM``): the
     first guide size that leaves the wire some of the route to navigate and enough of it to lay
-    the smallest wire (``MIN_WIRE_NODES``), else ``start_node``. Wide vessels at the far end of
+    the smallest requested assembly (``min_nodes``), else ``start_node``. Wide vessels at the far end of
     the route (an aneurysm sac past a narrower stretch) are the wire's to reach: the guide is
     parked as ``guide_start`` would park it on the route up to the last narrower vessel, and a
     route that is this wide all the way (nothing for the wire) tries the next size."""
@@ -109,7 +110,7 @@ def auto_guide_start(tree: VascularTree, route: list[int], start_node: str) -> s
             continue
         start = guide_start(tree, route[:upto], start_node, radius)
         rest = tree.route(target, start)
-        if _wire_fit(CenterlineFrame(_route_polyline(tree, rest, start)).length) >= MIN_WIRE_NODES:
+        if _wire_fit(CenterlineFrame(_route_polyline(tree, rest, start)).length) >= min_nodes:
             return start
     return start_node
 
@@ -147,6 +148,7 @@ def pick_wire(tree: VascularTree, route: list[int]) -> str:
 
 
 class TreeNavEnv:
+    _pair = None
     _hub_turn = 0.0            # radians the hand has turned the wire since reset (per instance)
 
     def __init__(self, asset, target_node=None, target_frac=1.0, max_insertion=2.0,
@@ -161,8 +163,14 @@ class TreeNavEnv:
                  vbd_iterations: int | None = None, aim_tip: bool = False,
                  start_node: str | None = None, wire: str = "micro",
                  bend_stiffness: float | None = None, grip_strain: float | None = 0.02,
-                 wall_friction: float = WALL_FRICTION):
-        """``density`` is the wire's mass per cubic millimetre in the solver's units (None
+                 wall_friction: float = WALL_FRICTION, *, catheter=None, n_envs=1):
+        """Set ``catheter="straight"`` or pass a ``lumen.envs.paired_tree.Catheter``
+        for a wire and catheter in one tree. The action then takes four values in
+        [-1, 1]: wire feed and turn, then catheter feed and turn. The pair requires
+        finite, non-negative ``feed_stop_pen_mm`` (no opt-out). The two entries
+        in info named wire and catheter report vessel overlap in mm and force in N.
+
+        ``density`` is the wire's mass per cubic millimetre in the solver's units (None
         gives 1e-2, see below). ``feed_stop_pen_mm`` stops feeding, for the rest of a step,
         once any part of the wire presses that far into the wall. The pushed end is driven
         kinematically, so without this a jammed wire is pushed with unlimited force and goes
@@ -245,6 +253,8 @@ class TreeNavEnv:
             terminate_on_unsafe,
             "terminate_on_unsafe",
         )
+        if n_envs != 1:
+            raise NotImplementedError("batched TreeNavEnv navigation is not supported")
         self.asset = asset
         # the wire enters at start_node (default: the asset's spawn); that end is open
         self.start_node = asset.device_spawn.node_id if start_node is None else str(start_node)
@@ -261,7 +271,8 @@ class TreeNavEnv:
         if isinstance(guide_radius_mm, str):
             if guide_radius_mm != "auto":
                 raise ValueError("guide_radius_mm must be None, \"auto\" or a radius in mm")
-            self.start_node = auto_guide_start(self.tree, self.route, self.start_node)
+            minimum = MIN_WIRE_NODES if catheter is None else max(PairedDrive.MIN_NODES, int(wire_nodes or 0))
+            self.start_node = auto_guide_start(self.tree, self.route, self.start_node, min_nodes=minimum)
             self.route = self.tree.route(target_node, self.start_node)
         elif guide_radius_mm is not None:
             start = guide_start(self.tree, self.route, self.start_node, float(guide_radius_mm))
@@ -362,8 +373,10 @@ class TreeNavEnv:
         if not np.isfinite(self.device_radius_mm) or self.device_radius_mm <= 0.0:
             raise ValueError("device_radius_mm must be finite and positive")
         if _HAS_GYM:
-            self.action_space = spaces.Box(-1.0, 1.0, (2,), np.float32)
+            self.action_space = spaces.Box(-1.0, 1.0, (4 if catheter is not None else 2,), np.float32)
             self.observation_space = spaces.Box(-np.inf, np.inf, (5,), np.float32)
+        if catheter is not None:
+            self._pair = PairedDrive(self, catheter)
         self.reset()
 
     def _route_seed(self, s_nodes: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -520,16 +533,18 @@ class TreeNavEnv:
             pts[n - k - 1 + j, 2] = pts[n - k - 1, 2] + j * sp * np.cos(np.radians(deg))
         return pts
 
-    def _hand_strain(self) -> float:
+    def _hand_strain(self, *, catheter=False) -> float:
         """Axial strain of the wire next to the hand: the mean gap, along the segment, between
         the end of one segment and the start of the next over the first joints beyond the
         held end (positive stretched, negative compressed), over the segment length. The
         joint at the held end itself is left out: that end is placed along its rail, not
         solved, so its joint carries the rail's angle as well as the load."""
-        pos = np.asarray(self.sim.body_positions(), float)
+        sim = self.sim
+        pos = np.asarray(sim.catheter_positions() if catheter else sim.body_positions(), float)
         if len(pos) < 3:
             return 0.0
-        q = np.asarray(self.sim.body_quaternions(), float)[:, :4]
+        quat = sim.state_0.body_q.numpy()[sim.cath_bodies, 3:7] if catheter else sim.body_quaternions()
+        q = np.asarray(quat, float)[:, :4]
         u, w = q[:, :3], q[:, 3:4]
         z = np.array([0.0, 0.0, 1.0])
         axis = z + 2.0 * np.cross(u, np.cross(u, z) + w * z)    # each segment's axis (local z)
@@ -563,27 +578,29 @@ class TreeNavEnv:
                 best = (float(R[k]), float(min(at, self.L)))
         return best
 
-    def _contain(self) -> float:
+    def _contain(self, *, catheter=False) -> float:
         """Deepest wall penetration of the wire, after putting back any node that went more than
         `contain_tol_mm` through the wall. The wall barrier is a soft penalty with a finite
         step: a hard push (a caught, compressed wire) can carry a node through it, and once a
         node is on the far side the barrier no longer holds it. A vessel wall does not let a
         wire through, so such a node is moved back to the wall and stopped there."""
         sim = self.sim
-        pos = np.asarray(sim.body_positions(), float)
+        pos = np.asarray(sim.catheter_positions() if catheter else sim.body_positions(), float)
+        radius = sim.catheter_radius if catheter else self.device_radius_mm
         if not np.isfinite(pos).all():          # blown up: step() ends the episode as diverged
             return 0.0
         worst, moved = 0.0, {}
         for i, p in enumerate(pos):
             pr = self.tree.project(p)
-            pen = float(pr.r + self.device_radius_mm - pr.R)
+            pen = float(pr.r + radius - pr.R)
             if not np.isfinite(pen):
                 continue
             worst = max(worst, pen)
             if i > 0 and self.contain_tol_mm is not None and pen > self.contain_tol_mm:
                 moved[i] = (pen, np.asarray(pr.e_r, float))
         if moved:
-            ids = [sim.bodies[i] for i in moved]
+            bodies = sim.cath_bodies if catheter else sim.bodies
+            ids = [bodies[i] for i in moved]
             q = sim.state_0.body_q.numpy()
             prev = getattr(sim.solver, "body_q_prev", None)    # absent before the first step
             qp = None if prev is None else prev.numpy()
@@ -611,7 +628,11 @@ class TreeNavEnv:
     def reset(self, *, seed=None, options=None):           # seed accepted for the Gym contract
         from lumen.newton.sim import NewtonGuidewireSim
         if getattr(self, "sim", None) is None:
-            seed = self._device_points(n=self.wire_nodes)
+            if self._pair is None:
+                seed = self._device_points(n=self.wire_nodes)
+                extra = {}
+            else:
+                seed, extra = self._pair.seed(self)
             # the base follows the WHOLE route polyline so insertion can push past the
             # junction into the target branch (not just up the trunk).
             self.sim = NewtonGuidewireSim(np.asarray(self.route_frame.points), self.R,
@@ -627,8 +648,11 @@ class TreeNavEnv:
                                           bend_stiffness=self.bend_stiffness,
                                           bend_grade=self.bend_grade,
                                           mu_along=self.wall_friction,
-                                          mu_across=self.wall_friction)
-            self._settle()
+                                          mu_across=self.wall_friction, **extra)
+            if self._pair is None:
+                self._settle()
+            else:
+                self._pair.seat(self)
         self.sim.reset()
         self.steps = 0
         self._wall_load_impulse = 0.0
@@ -643,6 +667,8 @@ class TreeNavEnv:
         self._tip_s_age = 0
         self._step_pen = 0.0
         self._feed = 0.0
+        if self._pair is not None:
+            self._pair.reset(self)
         self._prev = abs(self._tip_s - self.target_s)
         return self._obs(self._features()), {}
 
@@ -779,6 +805,8 @@ class TreeNavEnv:
             "success": False, "diverged": True, "off_route": True}
 
     def step(self, action):
+        if self._pair is not None:
+            return self._pair.step(self, action)
         a, twist = self._parse_action(action)
         insertion, turn = a * self.max_insertion, twist * self.max_twist
         split = None
@@ -834,14 +862,7 @@ class TreeNavEnv:
                 self.sim.step(dt=dt, substeps=self._solver_substeps(dt),
                               insertion=piece, twist=(turn / n if free else 0.0))
                 self._hub_turn += turn / n if free else 0.0
-                if hasattr(self.sim, "wall_load_max"):
-                    split["load"] = max(split["load"], float(self.sim.wall_load_max()))
-                if hasattr(self.sim, "wall_pressure_max"):
-                    split["pressure"] = max(split["pressure"], float(self.sim.wall_pressure_max()))
-                if hasattr(self.sim, "wall_load_impulse"):
-                    split["impulse"] += float(self.sim.wall_load_impulse())
-                if hasattr(self.sim, "wall_load_grid"):     # the largest total over the pieces
-                    split["sum"] = max(split["sum"], float(np.sum(self.sim.wall_load_grid())))
+                self._accumulate_wall(split)
         else:
             dt = 5e-3 * self.substeps
             self.sim.step(dt=dt, substeps=self._solver_substeps(dt), insertion=insertion, twist=turn)
@@ -853,6 +874,19 @@ class TreeNavEnv:
         if self.feed_stop_pen_mm is not None:
             self._step_pen = max(self._step_pen, self._contain())
             self._record_base_path()
+        return self._finish_step(twist, split)
+
+    def _accumulate_wall(self, split):
+        if hasattr(self.sim, "wall_load_max"):
+            split["load"] = max(split["load"], float(self.sim.wall_load_max()))
+        if hasattr(self.sim, "wall_pressure_max"):
+            split["pressure"] = max(split["pressure"], float(self.sim.wall_pressure_max()))
+        if hasattr(self.sim, "wall_load_impulse"):
+            split["impulse"] += float(self.sim.wall_load_impulse())
+        if hasattr(self.sim, "wall_load_grid"):     # the largest total over the pieces
+            split["sum"] = max(split["sum"], float(np.sum(self.sim.wall_load_grid())))
+
+    def _finish_step(self, twist, split, *, bore_conflict=False):
         # route progress: tracked step to step, so a reading that jumped further on than the
         # tip can travel since it was last seen in the route went through a wall. A reading
         # behind the last place is believed however far back: the tip is inside a route
@@ -883,10 +917,10 @@ class TreeNavEnv:
         progress = self._prev - dist
         reward = (progress if on_route else -0.1) - 0.5 * f["max_pen"] - 0.01
         self._prev = dist
-        unsafe = bool(f["max_pen"] > getattr(self, "safety_max_pen", 0.3))
-        success = bool(dist <= self.success_tol and on_route)
+        unsafe = bore_conflict or bool(f["max_pen"] > getattr(self, "safety_max_pen", 0.3))
+        success = not bore_conflict and bool(dist <= self.success_tol and on_route)
         safe_success = bool(success and not unsafe)
-        terminated = bool(success or (unsafe and getattr(self, "terminate_on_unsafe", False)))
+        terminated = bore_conflict or bool(success or (unsafe and getattr(self, "terminate_on_unsafe", False)))
         if success:
             reward += 10.0
         if unsafe:

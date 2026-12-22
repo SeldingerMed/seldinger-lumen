@@ -21,6 +21,7 @@ import numpy as np
 import warp as wp
 import newton
 
+from lumen.catheter import STRAIGHT
 from lumen.core.frame import CenterlineFrame
 from lumen.newton.tube_vbd import TubeVBDSolver
 from lumen.newton.forces import add_world_force, add_body_forces, actuate_bases
@@ -40,10 +41,10 @@ class NewtonGuidewireSim:
                  clot_segment=None, clot_height: float = 1.6, clot_params=None,
                  stentriever=None, aneurysm=None, flow_diverter=None, n_envs: int = 1,
                  vbd_iterations: int = 10, device: str | None = None,
-                 catheter_points=None, catheter_radius: float = 0.65,
-                 catheter_stretch_stiffness: float = 2.0e4,
-                 catheter_bend_stiffness: float = 1.5e2,
-                 couple_coaxial: bool = True, catheter_inner_radius: float = 0.5,
+                 catheter_points=None, catheter_radius: float = STRAIGHT.outer_radius_mm,
+                 catheter_stretch_stiffness: float = STRAIGHT.stretch_stiffness,
+                 catheter_bend_stiffness: float = STRAIGHT.bend_stiffness,
+                 couple_coaxial: bool = True, catheter_inner_radius: float = STRAIGHT.inner_radius_mm,
                  coax_kappa: float = 2.0e3, coax_d_hat: float = 0.1,
                  coax_two_way: bool = True, tree=None, route_centerline=None, *,
                  rest_points=None, bend_grade=None):
@@ -221,8 +222,9 @@ class NewtonGuidewireSim:
         self.contacts = self.model.contacts()
         self.body_ids = wp.array(np.array(self._contact_bodies, dtype=np.int32),  # forces on both rods
                                  dtype=wp.int32, device=self.device)
-        self._guidewire_body_ids = wp.array(np.array(self.bodies, dtype=np.int32),
-                                            dtype=wp.int32, device=self.device)
+        if not (self.coaxial and couple_coaxial):
+            self._guidewire_body_ids = wp.array(np.array(self.bodies, dtype=np.int32),
+                                                dtype=wp.int32, device=self.device)
         # cache wall s-grid for aneurysm interp (fixed per sim; avoids recompute in hot path)
         w = getattr(self.solver, "_wall", None)
         self._s_grid = np.linspace(0.0, w.s_max, w.n_s) if w is not None else None
@@ -253,6 +255,7 @@ class NewtonGuidewireSim:
                                                  n_gw_per_env=self.n_per_env,
                                                  n_cath_per_env=self.n_cath_per_env,
                                                  n_assembly_per_env=self.n_per_env_contact)
+                self._guidewire_body_ids = self.solver._coax_gw_ids
         self.flow = flow                 # optional NewtonFlow (lumped) or FlowField (1-D)
         if self._flow_is_field:
             # Bind the FlowField to this sim's batch/device. Its device arrays are
@@ -398,7 +401,7 @@ class NewtonGuidewireSim:
         for sac in self.aneurysm_sacs:
             sac.reset()
 
-    def _actuate(self, base_ids, ins_arr, tw_arr, insertion, twist, n):
+    def _actuate(self, base_ids, ins_arr, tw_arr, insertion, twist, n, rail=None):
         """Centerline-following insertion/twist of `n` kinematic bases (one per env, or
         the single catheter base). Scalars broadcast; arrays are per-env RL actions."""
         ins = np.broadcast_to(np.asarray(insertion, np.float32), (n,))
@@ -408,9 +411,10 @@ class NewtonGuidewireSim:
         ins_arr.assign(np.ascontiguousarray(ins))
         tw_arr.assign(np.ascontiguousarray(tw))
         sv = self.solver
+        if rail is None:
+            rail = (sv._tube_P, sv._tube_Tg, sv._tube_cum_s, sv._tube_M, sv._tube_s_max)
         wp.launch(actuate_bases, dim=n,
-                  inputs=[base_ids, ins_arr, tw_arr,
-                          sv._tube_P, sv._tube_Tg, sv._tube_cum_s, sv._tube_M, sv._tube_s_max],
+                  inputs=[base_ids, ins_arr, tw_arr, *rail],
                   outputs=[self.state_0.body_q], device=self.device)
 
     def _actuate_base(self, insertion, twist):
@@ -419,7 +423,7 @@ class NewtonGuidewireSim:
 
     def _actuate_catheter(self, insertion, twist):
         self._actuate(self._cath_base_ids, self._cath_ins_arr, self._cath_tw_arr,
-                      insertion, twist, self.n_envs)
+                      insertion, twist, self.n_envs, getattr(self.solver, "_cath_rail", None))
 
     def step(self, dt: float = 2.5e-2, substeps: int = 5,
              insertion: float | np.ndarray = 0.0, twist: float | np.ndarray = 0.0,
