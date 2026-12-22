@@ -13,6 +13,7 @@ Legend: ✅ supported, ⚠️ supported with stated limits, 🚧 intentionally b
 | Lumped `NewtonFlow` analytic fallback | ✅ | 🚧 | `batched flow requires the 1-D FlowField` | — |
 | Finite clot deformation/damage | ✅ | ✅ with `FlowField`/device coupling | none for batched clot alone | — |
 | Coaxial guidewire + catheter assembly | ✅ | ✅ | none | — |
+| `TreeNavEnv` with `catheter="straight"` | ✅ | 🚧 | `NotImplementedError: batched TreeNavEnv navigation is not supported` | Independent hand paths and per-rod wall readings are single-case only. |
 | Stent-retriever capture/slip/fragmentation | ✅ | ✅ with `FlowField`/clot coupling | `batched stent-retriever retrieval requires the 1-D FlowField coupling path` for non-`FlowField` batched sims | — |
 | Vascular-tree contact | ✅ | ✅ | none | — |
 | Tree + sim-level `lumen_field` | 🚧 | 🚧 | `tree contact takes R0 from each edge's lumen field` | [#55](https://github.com/SeldingerMed/seldinger-lumen/issues/55) |

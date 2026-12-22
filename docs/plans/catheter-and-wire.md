@@ -1,14 +1,40 @@
 # Wire and catheter on the neck CTA
 
-**The solver needs a contact fix at the catheter opening.** Both rods advanced
-on the route from the arch to the left common carotid artery. Neither crossed
-the vessel wall. On the third catheter advance the wire crossed the rim
-between two simulated wire nodes. The run ended short of the target.
+## Run the pair
 
-## Reproduce the crossing
+```python
+from lumen import cases
 
-Run `python -m pytest -q -rx tests/test_tree_coaxial_real.py` with Newton
-installed. Add `--runxfail` to see the failing comparison. The test uses
+env = cases.make_env("head-neck-cta", "left common carotid artery",
+                     wire="micro", guide_radius_mm=None, catheter="straight", device="cpu")
+env.reset()
+for action in [[0.5, 0, 0, 0]] * 4 + [[0, 0, 0.5, 0]] * 4:
+    obs, reward, ended, truncated, info = env.step(action)
+    print(info["wire"], info["catheter"])
+    if ended or truncated or info["unsafe"]:
+        break
+```
+
+The same `catheter` keyword works in `lumen.scan.pipeline.make_env` on an
+imported folder and in `TreeNavEnv` on an asset. `guide_radius_mm` still
+selects the starting point. It does not add a third rod. The action is wire
+advance, wire turn, catheter advance, catheter turn. Each entry in `[-1, 1]`
+scales by `max_insertion` (mm) or `max_twist` (radians). The five observations
+and target still refer to the wire. Omit `catheter` for the original wire alone.
+
+On the CPU neck test the catheter tip moved 3.925 mm during the four catheter
+commands. The held wire tip moved less than 0.06 mm. The test limits this
+movement in **any** direction to 0.5 mm at each action boundary. The final
+catheter links differed in direction by up to 23 degrees. Neither rod showed
+vessel overlap in these eight actions. This measures a bend near the arch,
+not arrival at the carotid target. Run `pytest -q tests/test_paired_tree_nav.py`.
+
+## Original failure on `d051a2c`
+
+The node-only solver missed a crossing between two wire nodes on the third
+catheter advance. To reproduce the failure, run `python -m pytest -q --runxfail
+tests/test_tree_coaxial_real.py` at `3335bdf`. The current test runs without
+an expected failure. It uses
 `cases.make_env` for the shipped `head-neck-cta` tree and the named left
 common carotid route. It disables guide parking and calls `NewtonGuidewireSim`
 directly, without the environment's feed rules or position corrections.
@@ -59,16 +85,18 @@ span it bounds the distance along each piece by taking its two endpoint
 distances to the **same** catheter segment. Distance to a segment is convex
 along a line. Subdivision tightens the bound. The test also computes the
 actual line-plane intersection, so a loose upper bound cannot by itself
-establish a rim failure. Only the distal opening check is a strict expected
-failure. Finite state, motion, vessel clearance and the interior still have
-to pass.
+establish a rim failure. The regression now checks the full span and
+both openings through all three cycles. On the corrected CPU run, the
+largest distal offset was 0.211171 mm. The full shared span stayed within
+0.246 mm over all 241 poses.
 
-Fix the missing contact sample before relying on the pair. At each opening,
-intersect straddling wire segments with the moving end plane, apply the
-radial clearance constraint there and distribute the reaction to both rods.
-Keep axial sliding free, handle a node exactly on the plane once, and check
-both entry and withdrawal. Remove the expected failure when the full run
-fits. Increasing node stiffness alone does not add the missing sample.
+The solver samples each wire segment straddling either moving end plane.
+A node on the plane owns that sample once. The radial reaction acts on
+the rim and, with opposite sign, on both wire nodes in proportion to their
+interpolation weights. Both rods receive it before the first body group
+moves. Neither opening applies axial friction. This is a model of threaded rods:
+a wire that loops back across an opening plane outside the bore is not a
+supported configuration. The environment rejects unresolved crossings.
 
 ### Throughput
 
@@ -90,64 +118,45 @@ checks and rendering are outside the timing.
 
 ## Two-device environment design
 
-The following line references are to `d051a2c`. Today `guide_radius_mm`
-selects a new start node and route, not a guide body
-(`lumen/envs/tree_nav.py:60-112,260-275`). The scan factory defaults to
-`auto` (`lumen/scan/pipeline.py:439-441`). The microcatheter is also implicit:
-`support_gap_mm` limits how close the pushed wire base can come to the
-tracked tip (`lumen/envs/tree_nav.py:337-358,797-808`). The rail follows
-the wire and its saved path on withdrawal (lines 664-703).
+All dimensions, limits and stiffnesses here are model parameters. The straight
+profile (`lumen.envs.paired_tree.Catheter`) uses 0.5 and 0.65 mm inner and outer
+radii, stretch stiffness 20,000 and bend stiffness 150 in solver units. A custom
+profile must have positive finite parameters and leave clearance for the wire.
+The paired barrier starts at most 0.2 mm before contact, capped at 50% of the
+available clearance. The wire still has to fit inside the full shared length.
 
-1. **Opt in.** Add a keyword-only `catheter=None` to `TreeNavEnv` and pass it
-   through both factories. A straight catheter profile specifies inner and
-   outer radii and stiffness. Reject incompatible wire sizes and routes too
-   short for overlapping rods before reset. Keep guide parking independent
-   of the moving catheter. Settle both rods together and save both poses.
-2. **Control.** In paired mode accept four finite values in `[-1, 1]`:
-   wire advance, wire turn, catheter advance, catheter turn. Scale each pair
-   to mm and radians. Apply both in the same substeps through `insertion`,
-   `twist`, `insertion_cath`, `twist_cath`. Keep separate feed directions,
-   accumulated turns, tip trackers and base histories. Stop or reverse one
-   hand without clearing the other rod's velocity.
-3. **Drive the bases, not the tips.** Both actuators currently read one
-   rail (`lumen/newton/sim.py:401-422`). Give each a separate rail buffer.
-   Feed the wire through the catheter axis and along its own shaft beyond
-   the opening. Feed the catheter along its shaft toward the path already
-   occupied by the wire. Retract each on its own recorded path. Bound both
-   rails by vessel clearance for that rod. Do not steer either free tip down
-   the target centreline. Permit the wire tip to retract inside and emerge
-   again. Stop catheter advance before it overtakes its guide.
-4. **Keep both rods accountable.** Reject divergence of either. Record peak
-   overlap before each correction and after the final piece. Split vessel
-   load by body ownership before accumulation into the shared grid
-   (`lumen/newton/tube_vbd.py:291`). Convert each peak with
-   `lumen.wire_data.device_force_n` as in `tree_nav.py:927`. Return
-   `info["wire"]` and `info["catheter"]` with `max_pen` in mm and
-   `wall_force_n` in newtons. Keep the worst overlap for the joint safety
-   decision. Do not count mutual contact as vessel load.
-5. **Preserve one-wire replay.** Branch before paired construction, action
-   parsing and stepping. With `None`, leave the two control values, seed,
-   solver calls and ordering, observations, diagnostics and replay format
-   bit-identical. Compare fixed action traces against the baseline, run
-   `tools/check_replay.py` and record and verify all 12 scripted episodes.
+The pair needs at least ten wire nodes. Three segments extend beyond each
+end of the catheter at setup. Starting both hands together let the fixed wire
+base pin the moving catheter at the first bend. The proximal tail leaves the
+wire hand outside the bore. The seed smooths the first six segments, then the
+rods settle together. Reset restores both poses. Each hand follows a separate
+rail and withdraws over its own path. The catheter hand follows the wire; the
+wire hand follows its own shaft. The contact solve guides the free tips. The original support gap still stops
+the wire hand behind a caught tip: the shared length alone cannot prevent
+both hands pushing together against an obstruction.
 
-| Rule in `lumen/envs/tree_nav.py` | Wire in paired mode | Catheter in paired mode |
+A paired action takes at least 50 ms of model time. The heavier outer rod
+lagged behind its hand on faster pushes. Both hands now share a limit of
+20 mm/s and integration steps no longer than 2.5 ms. Vessel contact uses
+both outer surfaces and the same wall friction model as one-wire navigation.
+
+| Guard | Wire | Catheter |
 | --- | --- | --- |
-| Grip slip, 523-539 and 828-832 | Check axial strain at its own hand on push and pull | Same, using catheter poses and segment lengths |
-| Feed stop, 787-808 and 823-835 | Stop forward feed and turn against the wall, retain withdrawal and route-end guard | Same, also stop if the guide path is lost |
-| Containment, 566-606 and 853-855 | Correct free nodes after measuring, remove outward motion | Same using outer radius, then recheck mutual clearance |
-| Support gap, 800-808 | Replace the virtual support with the actual catheter and a minimum shared span | No second virtual catheter; keep the rods engaged during withdrawal |
-| Friction, 135 and 629-630 | Keep vessel friction on exposed wire | Apply the same model coefficient (0.03) to the outer wall; model bore friction separately |
+| Grip | Slip past the configured strain on push or pull | Same, measured at its own hand |
+| Feed | Stop pushing and turning against the wall, retain withdrawal and route-end stop | Same; stop pushing when the wire leaves the route or its lead drops below one segment |
+| Containment | Measure before correcting free nodes and stopping outward motion | Same with the outer radius |
+| Support | Retain the wire's original support gap as a guard against compression | Keep at least one segment of shared wire; no second virtual support |
 
-## Open risks
+After each correction, clip every wire link against both end planes. Check
+all crossings and bound each shared chord by distances to one shaft segment,
+subdividing at bends. Lost overlap or an unresolved fit ends the episode with
+`unsafe=True` and `bore_conflict=True`. A nonfinite rod ends it as diverged.
 
-1. A sharply bent shaft may cross an opening plane more than once. The test's
-   monotone clipping assumption must not become a general solver rule.
-2. A kinematic base can force a rod through the other at a bend. Exercise
-   simultaneous input, reversal and a held wire during catheter-only feed.
-3. A correction at the outer wall can violate inner clearance. Report both
-   pre-correction maxima and fail on unresolved conflicts.
-4. Shared load grids cannot identify which device supplied a peak. Test
-   isolated and simultaneous loads before interpreting force differences.
-5. The solver supports batched rods. Refuse batched paired navigation
-   explicitly until rail histories and load accounting are isolated per case.
+`info["wire"]` and `info["catheter"]` report peak vessel overlap before
+correction (`max_pen`, mm), peak wall force (`wall_force_n`, N), accumulated
+turn (`hub_turn`, radians) and tracked route position (`tip_mm`, mm). The
+larger overlap governs safety. The solver adds each normal load to its rod's
+wall cell and to the combined grid. It converts the largest cell load over
+the action with `lumen.wire_data.device_force_n`. The combined peak need not
+be the sum of the two peaks. These are vessel forces, not force to push the
+wire through the catheter.

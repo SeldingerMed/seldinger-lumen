@@ -119,6 +119,7 @@ def test_neck_arch_follow():
     env = cases.make_env("head-neck-cta", "left common carotid artery", device="cpu",
                          guide_radius_mm=None, wire="micro", catheter="straight")
     sim = env.sim
+    initial = sim.state_0.body_q.numpy().copy()
     start = sim.catheter_positions()[-1]
     wire, cath = [], []
     for action in [[.5, 0, 0, 0]] * 4 + [[0, 0, .5, 0]] * 4:
@@ -136,9 +137,11 @@ def test_neck_arch_follow():
     assert np.linalg.norm(cath[3] - start) < .5
     assert np.max(np.linalg.norm(np.array(wire[4:]) - wire[3], axis=1)) < .5
     # The catheter turns on this scan, not just a straight slide.
-    links = np.diff(c, axis=0)
+    links = np.diff(sim.catheter_positions(), axis=0)
     directions = links / np.linalg.norm(links, axis=1)[:, None]
     assert (directions @ directions.T).min() < np.cos(np.deg2rad(15.))
+    env.reset()
+    np.testing.assert_array_equal(sim.state_0.body_q.numpy(), initial)
 
 
 def test_pull_back_inside_and_reemerge():
@@ -209,3 +212,62 @@ def test_per_rod_wall_force_is_peak_cell_newtons():
     assert info["wire"]["wall_force_n"] == pytest.approx(device_force_n(info["wall_load_max"]))
     assert info["wire"]["wall_force_n"] > 0
     assert info["catheter"]["wall_force_n"] == 0
+
+
+def test_automatic_guide_leaves_room_for_pair():
+    from test_real_bends import _chain_asset
+    from lumen.envs.tree_nav import TreeNavEnv
+    asset = _chain_asset(6., 3., 1.5, last_mm=12.)
+    env = TreeNavEnv(asset, "n3", guide_radius_mm="auto", catheter="straight", device="cpu")
+    assert env.start_node == "n1"
+
+
+def test_both_factories_refuse_batched_navigation():
+    from lumen import cases
+    from lumen.scan import pipeline
+    for make, source in ((cases.make_env, "head-neck-cta"),
+                         (pipeline.make_env, cases.case_folder("head-neck-cta"))):
+        with pytest.raises(NotImplementedError, match="batched"):
+            make(source, "left common carotid artery", catheter="straight", n_envs=2)
+
+
+def test_stopped_pull_does_not_consume_hand_history(monkeypatch):
+    env = _straight()
+    env.step([.1, 0, .1, 0])
+    drive = env._pair
+    path = np.array(drive.paths[1])
+    monkeypatch.setattr(drive, "_span", lambda sim: drive.spacing)
+    env.step([0, 0, -.5, 0])
+    np.testing.assert_array_equal(drive.paths[1], path)
+
+
+def test_failure_keeps_earlier_force_and_reset_clears_it(monkeypatch):
+    env = _straight(vbd_iterations=1)
+    sim = env.sim
+    pose = sim.state_0.body_q.numpy()
+    pose[sim.bodies[-1], 0] = 1.75
+    sim.state_0.body_q.assign(pose)
+    advance = sim.step
+
+    def fail_after_contact(**kw):
+        advance(**kw)
+        q = sim.state_0.body_q.numpy()
+        q[sim.cath_bodies[-1], 0] = np.nan
+        sim.state_0.body_q.assign(q)
+
+    monkeypatch.setattr(sim, "step", fail_after_contact)
+    _, _, done, _, info = env.step([0, 0, 0, 0])
+    assert done and info["diverged"] and info["unsafe"]
+    assert info["wall_force_n"] == info["wire"]["wall_force_n"] > 0
+    env.reset()
+    assert not sim.solver.rod_loads().any()
+
+
+def test_conservative_chord_and_multiple_crossing_checks():
+    from lumen.envs.paired_tree import shared_length
+    c = np.array([[0., 0., 0.], [1., 1., 0.], [2., 0., 0.]])
+    assert shared_length(c[[0, 2]], c, .3) == 0.
+    c[1, 1] = 0.
+    w = np.array([[-1., 0., 0.], [3., 0., 0.], [1., 1., 0.]])
+    assert shared_length(w[:2], c, .3) == pytest.approx(2.)
+    assert shared_length(w, c, .3) == 0.

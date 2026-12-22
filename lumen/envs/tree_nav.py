@@ -91,10 +91,11 @@ def _wire_fit(length_mm: float) -> int:
     return int((length_mm - 1.0) // WIRE_SEG_MM) + 1
 
 
-def auto_guide_start(tree: VascularTree, route: list[int], start_node: str) -> str:
+def auto_guide_start(tree: VascularTree, route: list[int], start_node: str, *,
+                     min_nodes=MIN_WIRE_NODES) -> str:
     """Where the wire starts with the guide parked as an operator would (``GUIDE_AUTO_MM``): the
     first guide size that leaves the wire some of the route to navigate and enough of it to lay
-    the smallest wire (``MIN_WIRE_NODES``), else ``start_node``. Wide vessels at the far end of
+    the smallest requested assembly (``min_nodes``), else ``start_node``. Wide vessels at the far end of
     the route (an aneurysm sac past a narrower stretch) are the wire's to reach: the guide is
     parked as ``guide_start`` would park it on the route up to the last narrower vessel, and a
     route that is this wide all the way (nothing for the wire) tries the next size."""
@@ -110,7 +111,7 @@ def auto_guide_start(tree: VascularTree, route: list[int], start_node: str) -> s
             continue
         start = guide_start(tree, route[:upto], start_node, radius)
         rest = tree.route(target, start)
-        if _wire_fit(CenterlineFrame(_route_polyline(tree, rest, start)).length) >= MIN_WIRE_NODES:
+        if _wire_fit(CenterlineFrame(_route_polyline(tree, rest, start)).length) >= min_nodes:
             return start
     return start_node
 
@@ -164,7 +165,12 @@ class TreeNavEnv:
                  start_node: str | None = None, wire: str = "micro",
                  bend_stiffness: float | None = None, grip_strain: float | None = 0.02,
                  wall_friction: float = WALL_FRICTION, *, catheter=None, n_envs=1):
-        """``density`` is the wire's mass per cubic millimetre in the solver's units (None
+        """Set ``catheter="straight"`` or pass a ``lumen.envs.paired_tree.Catheter``
+        for a wire and catheter in one tree. The action then takes four values in
+        [-1, 1]: wire feed and turn, then catheter feed and turn. The two entries
+        in info named wire and catheter report vessel overlap in mm and force in N.
+
+        ``density`` is the wire's mass per cubic millimetre in the solver's units (None
         gives 1e-2, see below). ``feed_stop_pen_mm`` stops feeding, for the rest of a step,
         once any part of the wire presses that far into the wall. The pushed end is driven
         kinematically, so without this a jammed wire is pushed with unlimited force and goes
@@ -265,7 +271,8 @@ class TreeNavEnv:
         if isinstance(guide_radius_mm, str):
             if guide_radius_mm != "auto":
                 raise ValueError("guide_radius_mm must be None, \"auto\" or a radius in mm")
-            self.start_node = auto_guide_start(self.tree, self.route, self.start_node)
+            minimum = MIN_WIRE_NODES if catheter is None else max(PairedDrive.MIN_NODES, int(wire_nodes or 0))
+            self.start_node = auto_guide_start(self.tree, self.route, self.start_node, min_nodes=minimum)
             self.route = self.tree.route(target_node, self.start_node)
         elif guide_radius_mm is not None:
             start = guide_start(self.tree, self.route, self.start_node, float(guide_radius_mm))

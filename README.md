@@ -112,6 +112,29 @@ from lumen import cases
 env = cases.make_env("head-cta-aneurysm", "aneurysm")
 ```
 
+### Advance a catheter over a wire
+
+Push the wire first, then follow it with the catheter. Each hand has two controls:
+advance and turn, wire first, then catheter. Negative values pull back or turn the
+other way. Each value ranges from -1 to 1.
+
+```python
+from lumen import cases
+
+env = cases.make_env("head-neck-cta", "left common carotid artery",
+                     wire="micro", guide_radius_mm=None, catheter="straight", device="cpu")
+env.reset()
+for action in [[0.5, 0, 0, 0]] * 4 + [[0, 0, 0.5, 0]] * 4:
+    obs, reward, ended, truncated, info = env.step(action)
+    print(info["wire"], info["catheter"])
+    if ended or truncated or info["unsafe"]:
+        break
+```
+
+Each device reports peak vessel overlap (`max_pen`, mm) and peak vessel wall
+force (`wall_force_n`, N) for that step. Omit `catheter` for the original
+two-control wire. See [the model and measured bend test](docs/plans/catheter-and-wire.md).
+
 ## Look at anatomy and runs
 
 ```bash

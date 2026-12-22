@@ -473,6 +473,8 @@ class TubeVBDSolver(SolverVBD):
         )
 
     def reset_wall_load_stats(self):
+        if getattr(self, "_tree_enabled", False) and self._tree_deposits is not self._tree_wall_load:
+            self._tree_deposits.zero_()
         for name in ("_wall_load_peak", "_wall_pressure_peak", "_wall_load_impulse"):
             array = getattr(self, name, None)
             if array is not None:
