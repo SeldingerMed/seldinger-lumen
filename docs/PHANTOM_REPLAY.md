@@ -81,14 +81,22 @@ loads only after adding solver outputs for the corresponding sensor sites.
 
 ### Schema changes for A2.2 (not available today)
 
-Keep the run format above readable. Add a versioned fit method with optional,
-validated calibration records linked by tool and recording ID:
+Today's run JSON has no defined fields for bend tests or per-tool feed
+forces. Keep both records below in the private capture log, keyed by
+`recording_id` and tool ID. Include units, sensor site, positive direction,
+tare, calibration ID and timestamps in seconds on the run clock. Keep the
+same split and access restrictions as the source recording. Do not put
+transverse load or individual feed force in `inlet_force_n`, `command` or
+extra run fields. Leave the row keys and units map unchanged.
+
+A2.2 should validate these optional records, bind calibration log hashes
+into a new fit method and keep existing run files readable:
 
 - For an independent bend test, store free length, load position and
   deflection from the unloaded pose in mm, transverse load in N, fixture
   orientation, and sensor calibration ID. Keep this test separate from
-  fork replay. Do not encode a transverse load as an inlet reading.
-- For paired sliding, add synchronized per-tool axial feed forces in N
+  fork replay.
+- For paired sliding, record synchronized per-tool axial feed forces in N
   (null when missing), with site, positive direction, tare, calibration ID
   and baseline run reference. Preserve the single inlet channel unchanged.
   Wall load is not a substitute for either measurement.
