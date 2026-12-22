@@ -98,8 +98,13 @@ class PairedAdvance:
         return [.5, 0., 0., 0.] if push_wire else [0., 0., .5, 0.]
 
 
-def record(env, policy=None, steps: int = 400, *, anatomy: str = "", target: str = "") -> dict:
-    """Run ``env`` (a TreeNavEnv) under ``policy(info) -> action`` and return a replay dict."""
+def record(env, policy=None, steps: int = 400, *, anatomy: str = "", target: str = "",
+           stop_after=None) -> dict:
+    """Record a policy. Optional stop_after(action, info) sees even the terminal step.
+
+    Return true from the callback to stop early without changing the environment's
+    wire endpoint verdict. The callback sees raw metrics before display rounding.
+    """
     pair = getattr(env, "_pair", None)
     if pair is not None and policy is None:
         raise ValueError("paired recording needs a policy with four controls")
@@ -121,6 +126,7 @@ def record(env, policy=None, steps: int = 400, *, anatomy: str = "", target: str
     for k in range(1, steps + 1):
         action = np.asarray(policy(info), np.float32)
         _, _, term, trunc, info = env.step(action)
+        stop = stop_after is not None and stop_after(action, info)
         frame = _frame(env, k, action, info, track)
         if info.get("diverged") or frame is None:
             # The solver blew up: its positions may be NaN. End the replay on the last good frame.
@@ -134,7 +140,7 @@ def record(env, policy=None, steps: int = 400, *, anatomy: str = "", target: str
         frames.append(frame)
         outcome = {"reached": bool(info.get("success")), "steps": k,
                    "left_mm": round(float(info.get("dist", 0.0)), 2)}
-        if term or trunc:
+        if term or trunc or stop:
             break
     pens = [f["overlap_mm"] for f in frames]
     outcome["max_overlap_mm"] = round(max(pens), 3)

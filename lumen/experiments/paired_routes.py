@@ -1,0 +1,164 @@
+"""Scripted wire and catheter access on the CPU, outside the ranked suite."""
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+
+from lumen.viewer import record
+
+# All lengths, stroke schedules, stopping windows and budgets are model parameters.
+# j2 ends e17, the first right MCA edge after the ICA/ACA split on this scan.
+ROUTES = {
+    "neck": ("head-neck-cta", "brachiocephalic trunk", "chaperon-5f", "alternate"),
+    "aorta": ("aorta-cta", "brachiocephalic trunk", "chaperon-5f", "alternate"),
+    "m1": ("head-cta-aneurysm", "j2", "sl-10", "alternate"),
+    "arch": ("arch", "subclavian_out", "straight", "close"),
+}
+NODES = {"alternate": 16, "close": 12, "probe": 10}
+
+
+def lead_mm(sim):
+    """Wire beyond the catheter opening, along the exit axis (not route distance)."""
+    end = sim.catheter_positions()
+    axis = end[-1] - end[-2]
+    return float((sim.body_positions()[-1] - end[-1]) @ axis / np.linalg.norm(axis))
+
+
+class Operator:
+    """Push one hand at a time. Stroke lengths and lead are model controls."""
+
+    def __init__(self, env, technique):
+        self.env = env
+        self.technique = technique
+        self.reset()
+
+    def reset(self):
+        self.step = 0
+        self.hold = False
+
+    def __call__(self, info):
+        if self.hold:
+            return [0.] * 4
+        if self.technique == "close":
+            wire = not self.step or lead_mm(self.env.sim) < 3.
+            stroke = .5
+        else:
+            count = {"alternate": 1, "probe": 2}[self.technique]
+            wire = (self.step // count) % 2 == 0
+            stroke = 1.
+        self.step += 1
+        return [stroke, 0., 0., 0.] if wire else [0., 0., stroke, 0.]
+
+
+def _run(env, route, technique):
+    minimum, station = env.narrowest_lumen()
+    outer = env._pair.profile.outer_radius_mm
+    if not (np.isfinite(minimum) and minimum >= outer):
+        raise ValueError(f"lumen radius {minimum:g} mm at {station:g} mm cannot fit "
+                         f"catheter radius {outer:g} mm")
+
+    anatomy, target, catheter, _ = ROUTES[route]
+    operator = Operator(env, technique)
+    report = dict(route=route, technique=technique, catheter=catheter, start=env.start_node,
+                  minimum_radius_mm=minimum, minimum_at_mm=station, length_mm=env.L,
+                  status="budget", peak_advance_n=0.)
+    guide = catheter == "chaperon-5f"
+    final = env.tree.edges[env.route[-1]]
+    best, last = -np.inf, 0
+
+    def observe(action, info):
+        nonlocal best, last
+        for name in ("wire", "catheter"):
+            rod = info[name]
+            for label, key in (("overlap_mm", "max_pen"), ("wall_n", "wall_force_n")):
+                metric = name + "_" + label
+                report[metric] = max(report.get(metric, 0.), rod[key])
+        if action[0] > 0:
+            report["peak_advance_n"] = max(report["peak_advance_n"], info["wire"]["advance_force_n"])
+        if info.get("diverged"):
+            report["status"] = "diverged"
+            return True
+        entered = not info["off_route"] and lead_mm(env.sim) > 0
+        for name, tip in (("wire", env.sim.body_positions()[-1]),
+                          ("catheter", env.sim.catheter_positions()[-1])):
+            rod = info[name]
+            live = env.tree.project(tip)
+            report[name + "_edge"] = live.edge_id
+            report[name + "_mm"] = rod["tip_mm"]
+            # A tracked place may be stale, or two branches may share a mouth.
+            depth = live.s if final.node_b == env.target_node else final.frame.length - live.s
+            entered = (entered and live.edge_id == final.id and depth > env.tree.blend_len
+                       and rod["tip_mm"] > env._branch_mm[-1] + env.tree.blend_len)
+        if info.get("bore_conflict"):
+            report["status"] = "bore stop"
+        elif info["unsafe"] or max(info["max_pen"], report["wire_overlap_mm"],
+                                   report["catheter_overlap_mm"]) > .3:
+            report["status"] = "unsafe"
+        elif operator.hold:
+            report["status"] = "parked" if entered else "lost branch"
+        elif info["success"]:
+            report["status"] = "reached" if entered and not guide else "wire only"
+        elif guide and entered and action[2] > 0:
+            operator.hold = True
+            return False
+        else:
+            progress = report["wire_mm"] + report["catheter_mm"]
+            if progress > best + .3:
+                best, last = progress, env.steps
+            if env.steps - last < 10:
+                return False
+            report["status"] = "stalled"
+        return True
+
+    replay = record.record(env, operator, env.max_steps, anatomy=anatomy, target=target,
+                           stop_after=observe)
+    if replay["outcome"].get("diverged"):
+        report["status"] = "diverged"
+    else:
+        report["shared_mm"] = env._pair._span(env.sim)
+        report["lead_mm"] = lead_mm(env.sim)
+    report["unsafe"] = report["status"] in {"unsafe", "diverged", "bore stop"}
+    replay["access"] = report
+    return replay
+
+
+def attempt(route, technique=None):
+    """Run a fixed route. No auto-parking of a virtual guide on either CTA."""
+    from lumen import cases
+    from lumen.envs.tree_nav import TreeNavEnv
+    from lumen.viewer.scene import resolve
+
+    anatomy, target, catheter, default = ROUTES[route]
+    technique = technique or default
+    micro = catheter != "chaperon-5f"
+    options = dict(device="cpu", tip_deg=0., terminate_on_unsafe=True, catheter=catheter,
+                   wire="micro" if micro else "0.035", device_radius_mm=.178 if micro else None,
+                   wire_nodes=NODES[technique], max_steps=2000 if route == "aorta" else 400)
+    if route == "arch":
+        env = TreeNavEnv(resolve(anatomy).asset, target_node=target, guide_radius_mm=4.5, **options)
+    else:
+        env = cases.make_env(anatomy, target, start_node="inlet", guide_radius_mm=None, **options)
+    return _run(env, route, technique)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("route", choices=ROUTES)
+    parser.add_argument("--technique", choices=NODES)
+    parser.add_argument("--out", type=Path, required=True, help="new replay JSON file")
+    args = parser.parse_args()
+    if args.out.exists() or args.out.is_symlink() or not args.out.parent.is_dir():
+        parser.error("--out must be a new file in an existing directory")
+    try:
+        replay = attempt(args.route, args.technique)
+        data = json.dumps(replay, allow_nan=False, separators=(",", ":"))
+        with args.out.open("x") as stream:
+            stream.write(data)
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
+    print(json.dumps({**replay["access"], **replay["outcome"]}, allow_nan=False))
+
+
+if __name__ == "__main__":
+    main()
