@@ -229,17 +229,23 @@
     out.push(pts[pts.length - 1]);
     return out;
   }
-  function tube(nodes, r, sides) {
-    const c = catmull(nodes, 5), n = c.length, P = [], N = [], I = [];
+  const SUBDIVISIONS = 5;
+  function rings(nodes) {
+    const c = catmull(nodes, SUBDIVISIONS), n = c.length;
     let m = null;
-    for (let i = 0; i < n; i++) {
+    return c.map((p, i) => {
       const t = norm(sub(c[Math.min(i + 1, n - 1)], c[Math.max(i - 1, 0)]));
       if (!m) { m = Math.abs(t[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]; }
       m = norm(sub(m, mul(t, dot(m, t))));
-      const b = cross(t, m);
+      return { p, t, m, b: cross(t, m) };
+    });
+  }
+  function tube(curve, r, sides) {
+    const n = curve.length, P = [], N = [], I = [];
+    for (const { p, m, b } of curve) {
       for (let j = 0; j < sides; j++) {
         const a = 2 * Math.PI * j / sides, d = add(mul(m, Math.cos(a)), mul(b, Math.sin(a)));
-        P.push(...add(c[i], mul(d, r))); N.push(...d);
+        P.push(...add(p, mul(d, r))); N.push(...d);
       }
     }
     for (let i = 0; i + 1 < n; i++) for (let j = 0; j < sides; j++) {
@@ -247,8 +253,8 @@
       I.push(a, b2, a + sides, b2, b2 + sides, a + sides);
     }
     // close both ends so the C-arm pass sees a solid wire
-    const c0 = P.length / 3; P.push(...c[0]); N.push(...norm(sub(c[0], c[1])));
-    const c1 = P.length / 3; P.push(...c[n - 1]); N.push(...norm(sub(c[n - 1], c[n - 2])));
+    const c0 = P.length / 3; P.push(...curve[0].p); N.push(...mul(curve[0].t, -1));
+    const c1 = P.length / 3; P.push(...curve[n - 1].p); N.push(...curve[n - 1].t);
     for (let j = 0; j < sides; j++) {
       I.push(c0, (j + 1) % sides, j);
       I.push(c1, (n - 1) * sides + j, (n - 1) * sides + (j + 1) % sides);
@@ -257,8 +263,9 @@
   }
 
   // ------------------------------------------------------------------ state and UI
+  const OVERVIEW_DIST = radius * 3.4, FOV = rad(35);
   const st = {
-    lao: 0, cra: 0, dist: radius * 3.4, panX: 0, panY: 0,
+    lao: 0, cra: 0, dist: OVERVIEW_DIST, panX: 0, panY: 0,
     carm: { lao: 0, cra: 0, field: Math.min(2 * radius, 320) }, link: true,
     alpha: 0.6, labels: true, lines: false, contrast: true, layout: "both", look: "monitor",
     frame: 0, playing: false, speed: 1, acc: 0,
@@ -280,8 +287,8 @@
     const points = frames[0].nodes;
     const length = points.slice(1).reduce((sum, p, i) => sum + Math.hypot(...sub(p, points[i])), 0);
     const field = Math.min(FIELD_ALL, Math.max(76, 2.5 * length));
-    st.dist = on ? field / (2 * Math.tan(rad(35) / 2)) : radius * 3.4;
-    st.carm.field = on ? field : Math.min(2 * radius, 320);
+    st.dist = on ? field / (2 * Math.tan(FOV / 2)) : OVERVIEW_DIST;
+    st.carm.field = on ? field : FIELD_ALL;
     $("field").value = st.carm.field;
   }
 
@@ -297,7 +304,7 @@
     const dir = viewDir(st.lao, st.cra), up = upFor(dir), right = cross(up, dir);   // screen right, as in lookAt
     const at = add(focus(), add(mul(right, -st.panX), mul(up, st.panY)));
     const eye = add(at, mul(dir, st.dist));
-    const P = perspective(rad(35), vp[2] / vp[3], st.dist * 0.05, st.dist + radius * 4);
+    const P = perspective(FOV, vp[2] / vp[3], st.dist * 0.05, st.dist + radius * 4);
     return { VP: mmul(P, lookAt(eye, at, up)), eye, dir };
   }
   function camCarm(vp) {
@@ -359,8 +366,8 @@
     gl.drawArrays(mode, 0, obj.count);
   }
   let uploaded = -1;
-  function setRod(obj, nodes, r) {
-    const [P, N, I] = tube(nodes, r, 10);
+  function setRod(obj, curve, r) {
+    const [P, N, I] = tube(curve, r, 10);
     update(obj, [P, N], I);
   }
   function setWire() {
@@ -368,24 +375,23 @@
     const f = frames[st.frame];
     if (uploaded === st.frame) return true;
     uploaded = st.frame;
-    setRod(wireObj, f.nodes, wireR);
+    setRod(wireObj, rings(f.nodes), wireR);
     if (paired) {
-      const cath = f.catheter.nodes;
+      const cath = rings(f.catheter.nodes);
       setRod(catheterObj, cath, cathR);
       // Visual marker on the last segment, not a manufacturer dimension.
-      setRod(bandObj, cath.slice(-2), 1.15 * cathR);
+      setRod(bandObj, cath.slice(-(SUBDIVISIONS + 1)), 1.15 * cathR);
     }
     return true;
   }
 
   function drawCatheter(cam) {
-    const f = frames[st.frame];
-    const bad = f.unsafe && f.catheter.overlap_mm > 0;
-    drawSurface(catheterObj, cam, bad ? [1, 0.25, 0.12] : [1, 0.66, 0.12], 0.95, 0.65);
+    // A paired safety stop may be a bore conflict. Keep the rods identifiable.
+    drawSurface(catheterObj, cam, [1, 0.66, 0.12], 0.95, 0.65);
     drawSurface(bandObj, cam, [1, 0.98, 0.82], 1, 0.9);
   }
   function wireWarning(f) {
-    return paired ? f.unsafe && f.wire.overlap_mm > 0 : f.overlap_mm > 1.0;
+    return !paired && f.overlap_mm > 1.0;
   }
   function draw3d(vp, hasWire) {
     gl.viewport(...vp); gl.scissor(...vp);
@@ -510,7 +516,7 @@
     const ov = $("overlap");
     ov.textContent = `wall overlap ${f.overlap_mm.toFixed(2)} mm`;
     if (paired) ov.title = `Wall overlap: wire ${f.wire.overlap_mm} mm, catheter ${f.catheter.overlap_mm} mm`;
-    ov.className = (paired ? f.unsafe : f.overlap_mm > 1.0) ? "warn" : "";
+    ov.className = wireWarning(f) ? "warn" : "";
     wireHud(f);
     $("play").textContent = st.playing ? "Pause" : "Play";
   }
@@ -521,14 +527,14 @@
   function wireHud(f) {
     if (!wireFrames) return;
     const w = f.wire;
+    const mN = n => `${(1e3 * n).toFixed(1)} mN`;
     if (paired) {
-      const mN = n => `${(1e3 * n).toFixed(1)} mN`;
       $("wireWall").textContent = `Wire wall force ${mN(w.wall_n)}`;
       $("cathWall").textContent = `Catheter wall force ${mN(f.catheter.wall_n)}`;
       $("advance").textContent = `Force to advance the wire ${mN(w.advance_force_n)}`;
     } else {
       const bend = w.bend_r_mm == null ? "straight" : `tightest bend ${w.bend_r_mm.toFixed(1)} mm`;
-      $("wireread").textContent = `wall force ${(1e3 * w.wall_n).toFixed(1)} mN · ${bend} · ` +
+      $("wireread").textContent = `wall force ${mN(w.wall_n)} · ${bend} · ` +
         `hand turned ${Math.round(w.hub_deg)}°, tip ${Math.round(w.tip_deg)}°`;
     }
     const c = $("walltrace"), g = c.getContext("2d"), W = c.width, H = c.height;
@@ -630,7 +636,7 @@
     if (paired) {
       document.body.classList.add("paired");
       $("follow").addEventListener("change", e => follow(e.target.checked));
-      follow(true);
+      follow($("follow").checked);
       if (o.diverged || frames.some(f => f.unsafe)) {
         $("outcome").textContent = o.diverged ? "Solver diverged" : "Device safety limit exceeded";
         $("outcome").className = "warn";
@@ -638,6 +644,7 @@
     }
     if (wireFrames) $("wiredata").style.display = "flex";
     window.addEventListener("keydown", (e) => {
+      if (paired && e.target === $("follow") && e.code === "Space") return;
       if (e.code === "Space") { e.preventDefault(); $("play").click(); }
       if (e.code === "ArrowRight" || e.code === "ArrowLeft") st.acc = 0;
       if (e.code === "ArrowRight") st.frame = Math.min(frames.length - 1, st.frame + 1);

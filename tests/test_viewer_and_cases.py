@@ -235,13 +235,15 @@ def test_paired_replay_requires_both_rods_and_forces(tmp_path):
     assert record.load(record.save(run, path)) == run
 
 
-def test_view_records_a_wire_and_catheter(tmp_path):
+def test_view_records_a_wire_and_catheter(tmp_path, capsys):
     _solver()
     from lumen.cli import view_main
 
     path, out = tmp_path / "pair.json", tmp_path / "pair.html"
     view_main(["head-neck-cta", "--target", "left common carotid artery", "--run",
                "--catheter", "chaperon-5f", "--steps", "8", "--save-run", str(path), "--out", str(out)])
+    summary = capsys.readouterr().out
+    assert "both devices: peak wall force" in summary and "tightest wire bend" in summary
     run = record.load(path)
     assert _embedded(out.read_text()) == run
     first, *moves = run["frames"]

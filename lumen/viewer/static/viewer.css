@@ -60,4 +60,3 @@ body[data-look="anatomy"] header button { background: rgba(255, 255, 255, 0.7); 
 #cathWall { color: #ffbf52; }
 #advance { color: var(--text); }
 .paired #outcome.warn { color: var(--warn); }
-.paired #labels { overflow: hidden; }

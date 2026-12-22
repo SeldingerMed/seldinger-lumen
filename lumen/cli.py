@@ -1389,8 +1389,9 @@ def view_main(argv=None, prog=None) -> None:
         if args.catheter and replay["frames"][-1]["unsafe"]:
             print("  stopped at a device safety limit")
         source = "both devices" if args.catheter else "wire"
+        bend_label = "tightest wire bend" if args.catheter else "tightest bend"
         print(f"  {source}: peak wall force {1e3 * o.get('peak_wall_force_n', 0.0):.1f} mN "
-              "(device-referenced, see lumen wires); tightest bend "
+              f"(device-referenced, see lumen wires); {bend_label} "
               + (f"{bend} mm radius" if bend is not None else "none"))
         if args.save_run:
             record.save(replay, args.save_run)
