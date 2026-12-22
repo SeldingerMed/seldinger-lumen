@@ -51,3 +51,12 @@ body[data-look="anatomy"] header button { background: rgba(255, 255, 255, 0.7); 
 
 #wiredata { display: none; align-items: center; gap: 10px; flex-basis: 100%; font-variant-numeric: tabular-nums; }
 #walltrace { width: 240px; height: 44px; border: 1px solid var(--dim); border-radius: 4px; }
+#track, #loads, .paired #wireread, .paired #help { display: none; }
+.paired #track, .paired #loads { display: flex; }
+.paired footer, .paired #wiredata, #loads { flex-wrap: wrap; }
+.paired #wiredata { justify-content: space-between; }
+#loads { gap: 6px 20px; }
+#wireWall { color: #86deff; }
+#cathWall { color: #ffbf52; }
+#advance { color: var(--text); }
+.paired #outcome.warn { color: var(--warn); }

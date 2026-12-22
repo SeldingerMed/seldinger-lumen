@@ -1,7 +1,8 @@
 """Record a run for replay: the wire's node positions at every step, in the anatomy's frame.
 
 ``lumen view ANATOMY --run`` drives the wire to a target with :class:`FollowPolicy`, a simple
-scripted operator, and saves what happened as a ``lumen-replay/0`` JSON file. Any other
+scripted operator. Single-wire files use ``lumen-replay/0``; runs with the catheter use
+``lumen-replay/1`` and carry both sets of positions and wall forces. Any other
 policy (an RL agent, say) can be recorded the same way with :func:`record`.
 """
 
@@ -9,10 +10,12 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import TypeGuard
 
 import numpy as np
 
 REPLAY_VERSION = "lumen-replay/0"
+PAIRED_REPLAY_VERSION = "lumen-replay/1"
 ENV_DEFAULTS = {"max_insertion": 2.0}
 
 
@@ -83,6 +86,18 @@ class FollowPolicy:
                 self.phase, self.since, self.best = "push", 0, np.inf
 
 
+class PairedAdvance:
+    """Repeat the neck CTA example: four wire pushes, then four catheter pushes."""
+
+    def reset(self):
+        self.step = 0
+
+    def __call__(self, info):
+        push_wire = self.step % 8 < 4
+        self.step += 1
+        return [.5, 0., 0., 0.] if push_wire else [0., 0., .5, 0.]
+
+
 def record(env, policy=None, steps: int = 400, *, anatomy: str = "", target: str = "") -> dict:
     """Run ``env`` (a TreeNavEnv) under ``policy(info) -> action`` and return a replay dict."""
     pair = getattr(env, "_pair", None)
@@ -99,7 +114,7 @@ def record(env, policy=None, steps: int = 400, *, anatomy: str = "", target: str
     track = _WireTrack(env)
     first = _frame(env, 0, np.zeros(4 if pair is not None else 2), start, track)
     if first is None:
-        raise RuntimeError("the wire's starting position is not finite; nothing to record")
+        raise RuntimeError("a device starting position is not finite; nothing to record")
     frames = [first]
     info: dict = {}
     outcome = {"reached": False, "steps": 0, "left_mm": frames[0]["left_mm"]}
@@ -139,10 +154,12 @@ def record(env, policy=None, steps: int = 400, *, anatomy: str = "", target: str
         durations = [f["dt_s"] for f in frames if f["dt_s"] > 0]
         if "failed_step" in outcome and outcome["failed_step"]["dt_s"] > 0:
             durations.append(outcome["failed_step"]["dt_s"])
+        timing["catheter_radius_mm"] = float(pair.profile.outer_radius_mm)
         timing["bore_friction"] = float(pair.profile.bore_friction)
         if durations:
             timing["dt_s"] = sum(durations) / len(durations)
-    return {"version": REPLAY_VERSION, "anatomy": Path(anatomy).name if anatomy else "",
+    return {"version": PAIRED_REPLAY_VERSION if pair is not None else REPLAY_VERSION,
+            "anatomy": Path(anatomy).name if anatomy else "",
             "anatomy_id": fingerprint(env.asset), "target": target,
             "target_node": getattr(env, "target_node", None),
             **timing,
@@ -201,10 +218,18 @@ def _frame(env, k: int, action, info: dict, track: _WireTrack | None = None) -> 
     }
     extra = {}
     if getattr(env, "_pair", None) is not None:
-        wire["advance_force_n"] = info["wire"]["advance_force_n"] if k else 0.
-        extra = {"dt_s": info["dt_s"] if k else 0.,
+        cath = np.asarray(env.sim.catheter_positions(), float)
+        if not np.isfinite(cath).all():
+            return None
+        # The environment's top-level load is the peak across the wall, not
+        # the load of the wire alone. Preserve it separately from the two rods.
+        catheter = {"nodes": np.round(cath, 2).tolist()}
+        extra = {"catheter": catheter, "dt_s": info["dt_s"] if k else 0.,
                  "wall_n": wire["wall_n"], "unsafe": bool(info.get("unsafe"))}
-        wire["wall_n"] = round(float(info["wire"]["wall_force_n"]), 5) if k else 0.
+        for name, device in (("wire", wire), ("catheter", catheter)):
+            device["wall_n"] = round(float(info[name]["wall_force_n"]), 5) if k else 0.
+            device["overlap_mm"] = round(float(info[name]["max_pen"]), 3) if k else 0.
+        wire["advance_force_n"] = info["wire"]["advance_force_n"] if k else 0.
         controls = np.asarray(action, float).tolist()
     else:
         controls = [round(float(a), 3) for a in np.asarray(action).ravel()[:2]]
@@ -222,8 +247,14 @@ def save(replay: dict, path: str | Path) -> Path:
     return p
 
 
-def _number(value):
+def _number(value) -> TypeGuard[int | float]:
     return type(value) in (float, int) and abs(value) <= float(np.finfo(float).max)
+
+
+def _check_nodes(path, nodes, name):
+    if (not isinstance(nodes, list) or len(nodes) < 2 or
+            not all(isinstance(p, list) and len(p) == 3 and all(_number(x) for x in p) for p in nodes)):
+        raise ValueError(f"{path}: frame has no usable {name} positions")
 
 
 def _check_paired_step(path, step, force):
@@ -239,12 +270,22 @@ def _check_paired_step(path, step, force):
 
 def load(path: str | Path) -> dict:
     data = json.loads(Path(path).read_text())
-    if not isinstance(data, dict) or data.get("version") != REPLAY_VERSION:
-        raise ValueError(f"{path} is not a Lumen replay ({REPLAY_VERSION})")
+    if not isinstance(data, dict) or data.get("version") not in (REPLAY_VERSION, PAIRED_REPLAY_VERSION):
+        raise ValueError(f"{path} is not a Lumen replay ({REPLAY_VERSION} or {PAIRED_REPLAY_VERSION})")
     frames = data.get("frames")
     if not isinstance(frames, list) or not frames:
         raise ValueError(f"{path}: the replay has no frames")
+    # Older paired recordings have four controls and drag, but only wire positions.
+    both = data["version"] == PAIRED_REPLAY_VERSION
     paired = "bore_friction" in data
+    if both:
+        if not paired:
+            raise ValueError(f"{path}: paired replay requires bore_friction")
+        radius, outer = data.get("device_radius_mm"), data.get("catheter_radius_mm")
+        if not (_number(radius) and _number(outer) and 0 < radius < outer):
+            raise ValueError(f"{path}: invalid wire or catheter radius")
+    elif "catheter_radius_mm" in data:
+        raise ValueError(f"{path}: catheter geometry needs version {PAIRED_REPLAY_VERSION}")
     if paired:
         from lumen.catheter import validate_bore_friction
         validate_bore_friction(data["bore_friction"])
@@ -259,12 +300,19 @@ def load(path: str | Path) -> dict:
     for f in frames:
         if not isinstance(f, dict):
             raise ValueError(f"{path}: a frame is not an object")
-        try:
-            nodes = np.asarray(f.get("nodes"), float)
-        except (TypeError, ValueError):
-            nodes = np.zeros((0,))
-        if nodes.ndim != 2 or nodes.shape[1] != 3 or len(nodes) < 2 or not np.isfinite(nodes).all():
-            raise ValueError(f"{path}: frame {f.get('step')} has no usable wire positions")
+        _check_nodes(path, f.get("nodes"), "wire")
+        if both:
+            cath = f.get("catheter")
+            if not isinstance(cath, dict):
+                raise ValueError(f"{path}: missing catheter")
+            _check_nodes(path, cath.get("nodes"), "catheter")
+            for device in (f, cath, f.get("wire")):
+                if not isinstance(device, dict) or not _number(device.get("wall_n")) or device["wall_n"] < 0:
+                    raise ValueError(f"{path}: invalid wall_n")
+                if not _number(device.get("overlap_mm")) or device["overlap_mm"] < 0:
+                    raise ValueError(f"{path}: invalid overlap_mm")
+        elif "catheter" in f:
+            raise ValueError(f"{path}: catheter geometry needs version {PAIRED_REPLAY_VERSION}")
         wire = f.get("wire")
         if paired or (isinstance(wire, dict) and "advance_force_n" in wire):
             force = wire.get("advance_force_n") if isinstance(wire, dict) else None

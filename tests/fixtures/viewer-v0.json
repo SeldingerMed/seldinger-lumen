@@ -1,0 +1,12 @@
+{
+  "version": "lumen-replay/0", "anatomy": "tube", "anatomy_id": "318ba40295d0f23d",
+  "target": "n1", "target_node": "n1", "dt_s": 0.02,
+  "device_radius_mm": 0.2, "wire": "micro",
+  "frames": [
+    {"step": 0, "nodes": [[0,0,0],[0,0,2],[0,0,4]], "action": [0,0], "left_mm": 96,
+     "overlap_mm": 0, "off_route": false},
+    {"step": 1, "nodes": [[0,0,2],[0,0,4],[0,0,6]], "action": [1,0], "left_mm": 94,
+     "overlap_mm": 0, "off_route": false}
+  ],
+  "outcome": {"reached": false, "steps": 1, "left_mm": 94}
+}

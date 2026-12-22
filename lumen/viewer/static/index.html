@@ -31,6 +31,7 @@
 <aside>
   <div class="row"><span class="cap">Look</span><select id="look"><option value="monitor">Monitor</option><option value="anatomy">Anatomy</option><option value="glass">Glass</option></select></div>
   <div class="row"><span class="cap">Vessel</span><input id="alpha" type="range" min="0.12" max="1" step="0.01" value="0.6" title="See-through"></div>
+  <label id="track"><input id="follow" type="checkbox" checked> Follow devices</label>
   <label><input id="showlabels" type="checkbox" checked> Vessel names</label>
   <label><input id="showlines" type="checkbox"> Centrelines</label>
   <hr>
@@ -46,8 +47,11 @@
   <input id="scrub" type="range" min="0" max="0" step="1" value="0">
   <select id="speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
   <span id="stepinfo"></span><span id="left"></span><span id="overlap"></span><span id="outcome"></span>
-  <div id="wiredata"><span id="wireread"></span><canvas id="walltrace" width="240" height="44"
-    title="Wall force through the run (device-referenced newtons); the line marks this frame"></canvas></div>
+  <div id="wiredata"><span id="wireread"></span>
+    <div id="loads"><span id="wireWall"></span><span id="cathWall"></span>
+      <span id="advance" title="Mean drag inside the catheter. Negative when friction assists forward motion."></span></div>
+    <canvas id="walltrace" width="240" height="44"
+    title="Wire wall force through the run (device-referenced newtons); the line marks this frame"></canvas></div>
 </footer>
 <div id="help">drag: rotate · shift-drag: pan · wheel: zoom · space: play · ←/→: step</div>
 <script type="application/json" id="lumen-data">__DATA__</script>
