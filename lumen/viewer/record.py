@@ -130,17 +130,18 @@ def record(env, policy=None, steps: int = 400, *, anatomy: str = "", target: str
 
     timing = {"dt_s": 5e-3 * getattr(env, "substeps", 4)}
     if pair is not None:
-        outcome["unsafe"] = bool(outcome.get("diverged") or any(f["unsafe"] for f in frames))
         if "failed_step" in outcome:
             failed = outcome["failed_step"]
             outcome["max_overlap_mm"] = max(outcome["max_overlap_mm"], failed["overlap_mm"])
             outcome["peak_wall_force_n"] = max(outcome["peak_wall_force_n"], failed["wall_n"])
         # Variable-duration actions: keep each duration and use the mean for
         # players with a fixed frame interval. A pre-solve stop takes no time.
-        elapsed = sum(f["dt_s"] for f in frames)
-        timing = {"bore_friction": float(pair.profile.bore_friction)}
-        if elapsed > 0:
-            timing["dt_s"] = elapsed / (len(frames) - 1)
+        durations = [f["dt_s"] for f in frames if f["dt_s"] > 0]
+        if "failed_step" in outcome and outcome["failed_step"]["dt_s"] > 0:
+            durations.append(outcome["failed_step"]["dt_s"])
+        timing["bore_friction"] = float(pair.profile.bore_friction)
+        if durations:
+            timing["dt_s"] = sum(durations) / len(durations)
     return {"version": REPLAY_VERSION, "anatomy": Path(anatomy).name if anatomy else "",
             "anatomy_id": fingerprint(env.asset), "target": target,
             "target_node": getattr(env, "target_node", None),
@@ -201,7 +202,7 @@ def _frame(env, k: int, action, info: dict, track: _WireTrack | None = None) -> 
     extra = {}
     if getattr(env, "_pair", None) is not None:
         wire["advance_force_n"] = info["wire"]["advance_force_n"] if k else 0.
-        extra = {"dt_s": info["dt_s"] if k else 0., "bore_conflict": bool(info.get("bore_conflict")),
+        extra = {"dt_s": info["dt_s"] if k else 0.,
                  "wall_n": wire["wall_n"], "unsafe": bool(info.get("unsafe"))}
         wire["wall_n"] = round(float(info["wire"]["wall_force_n"]), 5) if k else 0.
         controls = np.asarray(action, float).tolist()

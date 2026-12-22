@@ -44,7 +44,7 @@ print(info["wire"]["advance_force_n"])
 
 The reading covers friction inside the bore, not the total push at the hand. For comparison, phenox measured the average force to insert four wires through an Excelsior SL-10 in a solid anatomical model, from the internal carotid to the anterior cerebral artery. Its chart shows about 0.14, 0.16, 0.21 and 0.36 N (manufacturer data, [KIF-0039B, page 10](https://phenox.net/international/wp-content/uploads/2020/02/KIF-0039B.pdf#page=10)). The comparison uses different catheter lengths and shapes. Lumen's coefficient of 0.1 is a model parameter, not a measurement from that chart.
 
-Paired `TreeNavEnv` steps and `lumen.viewer.record.record` frames store the signed force in `wire.advance_force_n` and the elapsed seconds in `dt_s`. Supply a four-control policy to record the pair. Forward wire sliding gives positive resistance and withdrawal reverses the sign. Set `catheter=Catheter(bore_friction=0)` with `Catheter` from `lumen.catheter` for the frictionless comparison. Single-wire runs have no bore contact.
+Paired `TreeNavEnv` steps and `lumen.viewer.record.record` frames store the signed force in `wire.advance_force_n` and the elapsed seconds in `dt_s`. Supply a four-control policy to record the pair. If a solve diverges, the last reading and elapsed time go in `outcome.failed_step` rather than a frame with invalid positions. Forward wire sliding gives positive resistance and withdrawal reverses the sign. Set `catheter=Catheter(bore_friction=0)` with `Catheter` from `lumen.catheter` for the frictionless comparison. Single-wire runs have no bore contact.
 
 ## Wall friction
 

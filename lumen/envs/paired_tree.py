@@ -203,7 +203,7 @@ class PairedDrive:
         turn = a[1::2] * env.max_twist / n
         peaks = np.zeros(2)
         loads = np.zeros(2)
-        totals = dict(load=0., pressure=0., impulse=0., sum=0., drag=0., samples=0, dt=dt / n)
+        totals = dict(load=0., pressure=0., impulse=0., sum=0., drag=0., samples=0, elapsed=0.)
         conflict = False
         for k in range(n + 1):
             if not self._finite(sim):
@@ -263,6 +263,7 @@ class PairedDrive:
 
             sim.step(dt=dt / n, substeps=1, insertion=moves[0], twist=twists[0],
                      insertion_cath=moves[1], twist_cath=twists[1])
+            totals["elapsed"] = (k + 1) * (dt / n)
             drag = float(sim.solver.bore_drag()[0])
             if not np.isfinite(drag):
                 return self._failed(env, peaks, loads, totals)
@@ -309,4 +310,4 @@ class PairedDrive:
                               tip_mm=float(self.tip if i else env._tip_s))
         # Equal-duration solves. A stopped action can end before its first solve.
         info["wire"]["advance_force_n"] = device_force_n(totals["drag"] / max(1, totals["samples"]))
-        info["dt_s"] = totals["dt"] * totals["samples"]
+        info["dt_s"] = totals["elapsed"]

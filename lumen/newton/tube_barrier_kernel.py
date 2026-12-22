@@ -23,13 +23,34 @@ import warp as wp
 
 
 @wp.func
-def _bore_drag(axis: wp.vec3, relative: wp.vec3, load: float, mu: float, dt: float):
+def _bore_drag(a: int, b: int, u: float, delta: wp.vec3, old_wire: wp.vec3,
+               load: float, mu: float, dt: float, two_way: int,
+               pose: wp.array(dtype=wp.transform), previous: wp.array(dtype=wp.transform),
+               forces: wp.array(dtype=wp.vec3), blocks: wp.array(dtype=wp.mat33)):
+    # Hold the material coordinates fixed across the step. Measure the
+    # axial gap in each pose's OWN frame so a common turn gives no slip.
+    link = wp.transform_get_translation(pose[b]) - wp.transform_get_translation(pose[a])
+    length = wp.length(link)
+    axis = wp.normalize(link)
+    pa = wp.transform_get_translation(previous[a])
+    old_link = wp.transform_get_translation(previous[b]) - pa
+    gap = wp.dot(delta, axis)
+    slip = gap - wp.dot(old_wire - pa - u * old_link, wp.normalize(old_link))
     # Coulomb sliding, linear within 1 mm/s of rest (model parameter).
-    # Positive for forward wire slip. Freeze normal load for the PSD
-    # axial secant block, as for the vessel friction below.
-    slip = wp.dot(relative, axis)
-    stiffness = mu * load / wp.max(wp.abs(slip), 1.0 * dt)
-    return stiffness * slip, stiffness * wp.outer(axis, axis)
+    stiffness = mu * load / wp.max(wp.abs(slip), dt)
+    axial = stiffness * slip
+    if two_way == 1 and length > 0.0:
+        # The axis also moves. Its gap derivatives are -arm and +arm.
+        # This force couple moves the catheter reaction to the wire's
+        # contact point, balancing the moment as well as the resultant.
+        arm = (delta - gap * axis) / length
+        wp.atomic_add(forces, a, axial * arm)
+        wp.atomic_add(forces, b, -axial * arm)
+        # PSD diagonal approximation, as for the axial/wire blocks below.
+        h = stiffness * wp.outer(arm, arm)
+        wp.atomic_add(blocks, a, h)
+        wp.atomic_add(blocks, b, h)
+    return axial, stiffness * wp.outer(axis, axis)
 
 
 @wp.kernel
@@ -126,13 +147,13 @@ def accumulate_coaxial_coupling(
                 reaction = (kappa * (dist - (r_inner - d_hat))) * normal
                 block = kappa * wp.outer(normal, normal)
                 if mu > 0.0:
-                    # Compare the SAME material points, not two successive
-                    # intersections (which would erase sliding at the rim).
-                    dp = p - wp.transform_get_translation(previous[bid])
-                    dq = q - wp.transform_get_translation(previous[other])
-                    dc = center - wp.transform_get_translation(previous[rim_id])
-                    rel = (1.0 - weight) * dp + weight * dq - dc
-                    axial, h_axial = _bore_drag(axis, rel, wp.length(reaction), mu, dt)
+                    old_p = wp.transform_get_translation(previous[bid])
+                    old_q = wp.transform_get_translation(previous[other])
+                    segment = cath0 if end == 0 else cathN - 2
+                    axial, h_axial = _bore_drag(
+                        cath_ids[segment], cath_ids[segment + 1], float(end), delta,
+                        old_p + weight * (old_q - old_p), wp.length(reaction), mu, dt,
+                        two_way, body_q, previous, body_forces, body_hessian_ll)
                     reaction = reaction + axial * axis
                     block = block + h_axial
                     wp.atomic_add(drag, env, axial)
@@ -158,10 +179,10 @@ def accumulate_coaxial_coupling(
         f = bp * er
         h = shaft * kappa * wp.outer(er, er)
         if mu > 0.0:
-            da = a - wp.transform_get_translation(previous[cath_ids[bk]])
-            db = b - wp.transform_get_translation(previous[cath_ids[bk + 1]])
-            rel = p - wp.transform_get_translation(previous[bid]) - ((1.0 - bu) * da + bu * db)
-            axial, h_axial = _bore_drag(tang, rel, wp.length(f), mu, dt)
+            axial, h_axial = _bore_drag(
+                cath_ids[bk], cath_ids[bk + 1], bu, p - foot,
+                wp.transform_get_translation(previous[bid]), wp.length(f), mu, dt,
+                two_way, body_q, previous, body_forces, body_hessian_ll)
             f = f - axial * tang
             h = h + h_axial
             wp.atomic_add(drag, env, axial)

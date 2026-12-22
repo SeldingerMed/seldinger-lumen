@@ -168,11 +168,13 @@ wire through the catheter.
 ## Axial drag
 
 At each shaft and rim contact, track the same two material points back to
-before either hand moved. Project their relative displacement on the local
-catheter axis. Sliding friction opposes that motion with magnitude equal to
+before either hand moved. Compare their axial separation in the two
+local catheter frames, so rotating both rods together gives no slip. Sliding friction opposes that motion with magnitude equal to
 `bore_friction` times the normal load. Below 1 mm/s it rises linearly from
 zero (model parameter). The solver treats axial stiffness implicitly and
-uses the normal contact weights to distribute the reaction. There is no
+uses the normal contact weights to distribute the reaction. A transverse
+force pair on the catheter segment balances the moment of the off-axis
+sliding force. There is no
 frictional torque about the axis.
 
 Sum signed resistance over contacts at the last force evaluation of each

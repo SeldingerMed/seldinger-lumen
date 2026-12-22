@@ -10,13 +10,16 @@ from lumen.newton.tube_barrier_kernel import accumulate_coaxial_coupling
 
 @pytest.mark.parametrize("z", [[1., 3.], [-1., 1.], [3., 5.], [0., 4.]])
 @pytest.mark.parametrize("wire, cath, mu", [(.05, 0., .1), (0., .05, .1), (.03125, .03125, .1), (.05, 0., 0.)])
-def test_axial_reaction(z, wire, cath, mu):
+@pytest.mark.parametrize("rotate", [False, True])
+def test_axial_reaction(z, wire, cath, mu, rotate):
     q = np.zeros((4, 7), np.float32)
     q[:, 6] = 1.
     q[:, 2] = [*z, 0., 4.]
     q[:2, 0] = .25
     prev = q.copy()
     prev[:, 2] -= [wire, wire, cath, cath]
+    if rotate:  # common 90 degree turn plus translation, exactly representable
+        prev[:, [0, 2]] = prev[:, [2, 0]] * [-1, 1] + [2., 1.]
     with wp.ScopedDevice("cpu"):
         forces = wp.zeros(4, dtype=wp.vec3)
         drag = wp.zeros(1, dtype=float)
@@ -31,6 +34,7 @@ def test_axial_reaction(z, wire, cath, mu):
     expected = -f[:2, 0] * mu * np.sign(wire - cath)
     np.testing.assert_allclose(-f[:2, 2], expected, atol=1e-5)
     assert drag.numpy()[0] == pytest.approx(expected.sum(), abs=1e-5)
+    np.testing.assert_allclose(np.cross(q[:, :3], f).sum(axis=0), 0, atol=1e-5)
 
 
 @pytest.mark.parametrize("bad", [-.01, np.inf, np.nan, 1e50])
@@ -92,8 +96,7 @@ def test_recorded_force(tmp_path):
     # A bore stop can end the reverse action partway through. Store the
     # actual duration and status, not a full step or a zero drag reading.
     assert frames[2]["dt_s"] == infos[1]["dt_s"]
-    assert frames[2]["bore_conflict"] == infos[1].get("bore_conflict", False)
-    assert run["outcome"]["unsafe"] == any(i["unsafe"] for i in infos)
+    assert [f["unsafe"] for f in frames[1:]] == [i["unsafe"] for i in infos]
     assert run["bore_friction"] == env._pair.profile.bore_friction
     frames[1]["wire"]["advance_force_n"] = float("nan")
     import json
@@ -166,8 +169,17 @@ def test_failed_step_preserves_drag_without_nonfinite_pose(monkeypatch, tmp_path
     assert len(run["frames"]) == 1 and run["outcome"]["diverged"]
     failed = run["outcome"]["failed_step"]
     assert failed["dt_s"] > 0 and failed["advance_force_n"] != 0
+    assert run["dt_s"] == failed["dt_s"]
     path = tmp_path / "failure.json"
     assert load(save(run, path))["outcome"] == run["outcome"]
     failed["advance_force_n"] = True
     with pytest.raises(ValueError, match="advance_force_n"):
         load(save(run, path))
+
+
+def test_invalid_reading_counts_elapsed_solve(monkeypatch):
+    env = _curve()
+    monkeypatch.setattr(env.sim.solver, "bore_drag", lambda: [np.nan])
+    info = env.step([.5, 0., 0., 0.])[-1]
+    assert info["diverged"] and info["unsafe"] and info["dt_s"] > 0
+    assert info["wire"]["advance_force_n"] == 0
