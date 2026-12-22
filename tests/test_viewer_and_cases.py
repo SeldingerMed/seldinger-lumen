@@ -168,6 +168,106 @@ def test_scene_mesh_is_capped_for_the_page():
 
 
 # ------------------------------------------------------------------ runs
+def _embedded(html):
+    match = re.search(r'id="lumen-data">(.*?)</script>', html, re.S)
+    assert match
+    return json.loads(match.group(1))["replay"]
+
+
+def test_original_wire_replay_still_opens(tmp_path):
+    from pathlib import Path
+
+    from lumen.cli import view_main
+
+    old = Path(__file__).parent / "fixtures" / "viewer-v0.json"
+    out = tmp_path / "legacy.html"
+    view_main(["tube", "--replay", str(old), "--out", str(out)])
+    assert _embedded(out.read_text()) == json.loads(old.read_text()) == record.load(old)
+
+
+def test_paired_recording_replays_both_rods(tmp_path):
+    _solver()
+    env = cases.make_env("head-neck-cta", "left common carotid artery", device="cpu",
+                         catheter="chaperon-5f", **record.ENV_DEFAULTS)
+    actions = [[.5, 0, 0, 0], [0, 0, .5, 0]]
+    commands = iter(actions)
+    run = record.record(env, policy=lambda _: next(commands), steps=2)
+    assert run["version"] == "lumen-replay/1"
+    assert env._pair is not None
+    assert run["catheter_radius_mm"] == env._pair.profile.outer_radius_mm
+    assert len(run["frames"]) == 3
+    env.reset()
+    for i, f in enumerate(run["frames"]):
+        info = env.step(actions[i - 1])[-1] if i else {}
+        assert f["nodes"] == np.round(env.sim.body_positions().astype(float), 2).tolist()
+        assert f["catheter"]["nodes"] == np.round(env.sim.catheter_positions().astype(float), 2).tolist()
+        for rod in ("wire", "catheter"):
+            assert f[rod]["wall_n"] == (round(info[rod]["wall_force_n"], 5) if i else 0)
+        assert f["wire"]["advance_force_n"] == (info["wire"]["advance_force_n"] if i else 0)
+    saved = record.save(run, tmp_path / "pair.json")
+    assert run == record.load(saved) == _embedded(page.build("head-neck-cta", record.load(saved)))
+
+
+def test_paired_replay_requires_both_rods_and_forces(tmp_path):
+    path = tmp_path / "pair.json"
+    frame = {"nodes": [[0, 0, 0], [0, 0, 2]], "left_mm": 1., "overlap_mm": 0.,
+             "action": [0] * 4, "dt_s": 0., "wall_n": 0.,
+             "wire": {"wall_n": 0., "overlap_mm": 0., "advance_force_n": 0.},
+             "catheter": {"wall_n": 0., "overlap_mm": 0., "nodes": [[0, 0, 0], [0, 0, 1]]}}
+    run = {"version": "lumen-replay/1", "bore_friction": .1, "device_radius_mm": .2,
+           "catheter_radius_mm": .65, "frames": [frame], "outcome": {}}
+    assert record.load(record.save(run, path)) == run
+    for obj, key, bad, reason in [
+        (run, "catheter_radius_mm", 0, "radius"), (run, "version", "lumen-replay/0", "version"),
+        (frame["catheter"], "overlap_mm", -1, "overlap_mm"),
+        (frame, "catheter", None, "catheter"), (frame["catheter"], "nodes", [[0, 0, 0]], "catheter"),
+        (frame["catheter"], "nodes", [[0, 0, 0], [0, True, 2]], "catheter"),
+        (frame["catheter"], "wall_n", -1, "wall_n"), (frame["wire"], "wall_n", None, "wall_n"),
+    ]:
+        original = obj[key]
+        obj[key] = bad
+        with pytest.raises(ValueError, match=reason):
+            record.load(record.save(run, path))
+        obj[key] = original
+    # A short-lived /0 writer recorded drag and four controls but no catheter geometry.
+    del run["catheter_radius_mm"], frame["catheter"]
+    run["version"] = "lumen-replay/0"
+    assert record.load(record.save(run, path)) == run
+
+
+def test_view_records_a_wire_and_catheter(tmp_path):
+    _solver()
+    from lumen.cli import view_main
+
+    path, out = tmp_path / "pair.json", tmp_path / "pair.html"
+    view_main(["head-neck-cta", "--target", "left common carotid artery", "--run",
+               "--catheter", "chaperon-5f", "--steps", "8", "--save-run", str(path), "--out", str(out)])
+    run = record.load(path)
+    assert _embedded(out.read_text()) == run
+    first, *moves = run["frames"]
+    assert len(moves) == 8 and not any(f["unsafe"] for f in moves)
+    for rod, control in ((first, 0), (first["catheter"], 2)):
+        assert any(f["action"][control] > 0 for f in moves)
+        end = moves[-1] if control == 0 else moves[-1]["catheter"]
+        assert np.linalg.norm(np.subtract(rod["nodes"][-1], end["nodes"][-1])) > 1
+
+
+def test_paired_frame_keeps_the_device_that_touched_the_wall():
+    from types import SimpleNamespace
+
+    poses = np.array([[0., 0., 0.], [0., 0., 2.]])
+    sim = SimpleNamespace(body_positions=lambda: poses, catheter_positions=lambda: poses)
+    env = SimpleNamespace(sim=sim, _pair=object(), L=10.)
+    info = {"wall_force_n": .4, "max_pen": .4, "unsafe": True, "dt_s": .05,
+            "wire": {"wall_force_n": .01, "max_pen": 0., "advance_force_n": -.03},
+            "catheter": {"wall_force_n": .4, "max_pen": .4}}
+    f = record._frame(env, 1, [0, 0, .5, 0], info)
+    assert f is not None
+    assert f["catheter"]["wall_n"] == f["wall_n"] == .4
+    assert f["wire"]["wall_n"] == .01 and f["wire"]["advance_force_n"] == -.03
+    assert f["wire"]["overlap_mm"] == 0 and f["catheter"]["overlap_mm"] == .4
+
+
 def test_a_recorded_run_replays_and_reloads(tmp_path):
     _solver()
     from lumen.envs.tree_nav import TreeNavEnv
@@ -176,6 +276,7 @@ def test_a_recorded_run_replays_and_reloads(tmp_path):
     env = TreeNavEnv(a.asset, target_node="carotid_out", max_steps=12)
     run = record.record(env, steps=12, anatomy="arch", target="carotid")
     assert run["frames"][0]["step"] == 0 and len(run["frames"]) == 13
+    assert run["version"] == "lumen-replay/0"
     assert run["wire"] == "micro" and run["device_radius_mm"] == 0.2
     assert np.asarray(run["frames"][-1]["nodes"]).shape[1] == 3
     p = record.save(run, tmp_path / "run.json")
@@ -341,6 +442,7 @@ def test_an_unknown_look_is_refused():
 @pytest.mark.parametrize("argv, message", [
     (["arch", "--replay", "r.json", "--run"], "cannot be combined"),
     (["arch", "--save-run", "r.json"], "--save-run needs --run"),
+    (["arch", "--catheter", "straight"], "--catheter needs --run"),
     (["arch", "--run", "--target", "x", "--steps", "0"], "positive whole number"),
 ])
 def test_view_refuses_contradictory_options(argv, message, capsys):

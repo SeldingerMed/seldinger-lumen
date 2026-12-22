@@ -14,6 +14,7 @@
   "use strict";
   const DATA = JSON.parse(document.getElementById("lumen-data").textContent);
   const S = DATA.scene, R = DATA.replay;
+  const paired = R && R.version === "lumen-replay/1";
   const $ = (id) => document.getElementById(id);
   const canvas = $("gl");
   const gl = canvas.getContext("webgl2", { antialias: true, premultipliedAlpha: false });
@@ -120,7 +121,11 @@
   }
   function update(obj, arrays, index) {
     arrays.forEach((a, i) => { gl.bindBuffer(gl.ARRAY_BUFFER, obj.bufs[i]); gl.bufferData(gl.ARRAY_BUFFER, a, gl.DYNAMIC_DRAW); });
-    if (index) { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, obj.ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, index, gl.DYNAMIC_DRAW); }
+    if (index) {   // the index binding belongs to the VAO, not the context
+      gl.bindVertexArray(obj.v);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, index, gl.DYNAMIC_DRAW);
+      gl.bindVertexArray(null);
+    }
     obj.count = index ? index.length : arrays[0].length / 3;
   }
 
@@ -181,6 +186,8 @@
       vec2 q=(uv-.5)*vec2(uRes.x/uRes.y,1.);
       float body=.70+.10*fbm(q*2.2*uScale+3.1)-.10*smoothstep(.15,.65,length(q));
       float att=uContrast*.21*tv+9.0*tw;   // metal wire: far more opaque than iodine
+      // Display weights: a faint catheter shaft and a dense distal marker band.
+      att+=.52*max(t.b,0.)+6.*max(t.a,0.);
       float I=body*exp(-att);
       I=mix(I,I*(.92+.16*fbm(q*40.)),.4);
       I+=(h(gl_FragCoord.xy+fract(uTime)*91.7)-.5)*.055;
@@ -193,7 +200,8 @@
   const vessel = vao([pos, nrm], idx);
   const carmVessel = S.carm_mesh
     ? vao([b64(S.carm_mesh.positions, Float32Array)], b64(S.carm_mesh.indices, Uint32Array)) : vessel;
-  const wireObj = vao([new Float32Array(3), new Float32Array(3)], new Uint32Array(3));
+  const rod = () => vao([new Float32Array(3), new Float32Array(3)], new Uint32Array(3));
+  const wireObj = rod(), catheterObj = paired && rod(), bandObj = paired && rod();
   const lineObj = vao([new Float32Array(3)]);
   const pointObj = vao([new Float32Array(3)]);
 
@@ -258,7 +266,24 @@
   const frames = R ? R.frames : [];
   const trail = frames.map((f) => f.nodes[f.nodes.length - 1]);
   // drawn a little thicker than the device so it reads at any zoom, as on a monitor
-  const wireR = R ? Math.max((R.device_radius_mm || 0.2) * 2, radius * 0.0045) : 0.3;
+  const wireR = paired ? R.device_radius_mm : R ? Math.max((R.device_radius_mm || 0.2) * 2, radius * 0.0045) : 0.3;
+  const cathR = paired && Math.max(R.catheter_radius_mm, 1.9 * wireR);
+  // Centre both cameras on the moving instruments, not the middle of a long scan.
+  function focus() {
+    if (!st.follow) return center;
+    const nodes = frames[st.frame].nodes;
+    return mul(add(nodes[0], nodes[nodes.length - 1]), 0.5);
+  }
+  function follow(on) {
+    st.follow = on;
+    st.panX = st.panY = 0;
+    const points = frames[0].nodes;
+    const length = points.slice(1).reduce((sum, p, i) => sum + Math.hypot(...sub(p, points[i])), 0);
+    const field = Math.min(FIELD_ALL, Math.max(76, 2.5 * length));
+    st.dist = on ? field / (2 * Math.tan(rad(35) / 2)) : radius * 3.4;
+    st.carm.field = on ? field : Math.min(2 * radius, 320);
+    $("field").value = st.carm.field;
+  }
 
   function panes() {
     const w = canvas.width, h = canvas.height;
@@ -270,7 +295,7 @@
   }
   function cam3d(vp) {
     const dir = viewDir(st.lao, st.cra), up = upFor(dir), right = cross(up, dir);   // screen right, as in lookAt
-    const at = add(center, add(mul(right, -st.panX), mul(up, st.panY)));
+    const at = add(focus(), add(mul(right, -st.panX), mul(up, st.panY)));
     const eye = add(at, mul(dir, st.dist));
     const P = perspective(rad(35), vp[2] / vp[3], st.dist * 0.05, st.dist + radius * 4);
     return { VP: mmul(P, lookAt(eye, at, up)), eye, dir };
@@ -278,10 +303,10 @@
   function camCarm(vp) {
     const a = st.link ? { lao: st.lao, cra: st.cra } : st.carm;
     const dir = viewDir(a.lao, a.cra), up = upFor(dir), sod = SOD;
-    const eye = add(center, mul(dir, sod));
+    const at = focus(), eye = add(at, mul(dir, sod));
     const fov = 2 * Math.atan(st.carm.field / 2 / sod);
     const P = perspective(fov, vp[2] / vp[3], sod - radius * 2, sod + radius * 2);
-    return { VP: mmul(P, lookAt(eye, center, up)), eye, dir };
+    return { VP: mmul(P, lookAt(eye, at, up)), eye, dir };
   }
 
   // ------------------------------------------------------------------ fluoro target
@@ -333,14 +358,35 @@
     gl.bindVertexArray(obj.v);
     gl.drawArrays(mode, 0, obj.count);
   }
+  let uploaded = -1;
+  function setRod(obj, nodes, r) {
+    const [P, N, I] = tube(nodes, r, 10);
+    update(obj, [P, N], I);
+  }
   function setWire() {
     if (!R || !frames.length) return false;
     const f = frames[st.frame];
-    const [P, N, I] = tube(f.nodes, wireR, 10);
-    update(wireObj, [P, N], I);
+    if (uploaded === st.frame) return true;
+    uploaded = st.frame;
+    setRod(wireObj, f.nodes, wireR);
+    if (paired) {
+      const cath = f.catheter.nodes;
+      setRod(catheterObj, cath, cathR);
+      // Visual marker on the last segment, not a manufacturer dimension.
+      setRod(bandObj, cath.slice(-2), 1.15 * cathR);
+    }
     return true;
   }
 
+  function drawCatheter(cam) {
+    const f = frames[st.frame];
+    const bad = f.unsafe && f.catheter.overlap_mm > 0;
+    drawSurface(catheterObj, cam, bad ? [1, 0.25, 0.12] : [1, 0.66, 0.12], 0.95, 0.65);
+    drawSurface(bandObj, cam, [1, 0.98, 0.82], 1, 0.9);
+  }
+  function wireWarning(f) {
+    return paired ? f.unsafe && f.wire.overlap_mm > 0 : f.overlap_mm > 1.0;
+  }
   function draw3d(vp, hasWire) {
     gl.viewport(...vp); gl.scissor(...vp);
     const L = LOOKS[st.look];
@@ -349,8 +395,9 @@
     gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.depthMask(true);
     if (hasWire) {
       const f = frames[st.frame];
-      const bad = f.overlap_mm > 1.0;   // pressing into the wall
+      const bad = wireWarning(f);
       drawSurface(wireObj, cam, bad ? [0.95, 0.25, 0.2] : L.wire, 1, 1);
+      if (paired) drawCatheter(cam);
       const upto = trail.slice(0, st.frame + 1);
       if (upto.length > 1) {
         const tp = []; for (let i = 0; i + 1 < upto.length; i++) tp.push(...upto[i], ...upto[i + 1]);
@@ -378,7 +425,12 @@
       const f = frames[st.frame];
       gl.disable(gl.DEPTH_TEST);
       if (st.alpha >= 0.99 && st.frame > 0) drawFlat(lineObj, cam, gl.LINES, L.trail);   // solid walls hide the path
-      drawSurface(wireObj, cam, f.overlap_mm > 1.0 ? [1.0, 0.35, 0.3] : L.through, 0.9, 0.3);
+      if (paired) {
+        gl.enable(gl.CULL_FACE);
+        drawCatheter(cam);
+      }
+      drawSurface(wireObj, cam, wireWarning(f) ? [1.0, 0.35, 0.3] : L.through, 0.9, 0.3);
+      if (paired) gl.disable(gl.CULL_FACE);
       gl.enable(gl.DEPTH_TEST);
     }
     gl.disable(gl.BLEND);
@@ -402,6 +454,12 @@
     if (hasWire) {
       gl.uniform4fv(THICK.u.uMask, [0, 1, 0, 0]);
       gl.bindVertexArray(wireObj.v); gl.drawElements(gl.TRIANGLES, wireObj.count, gl.UNSIGNED_INT, 0);
+      if (paired) {
+        gl.uniform4fv(THICK.u.uMask, [0, 0, 1, 0]);
+        gl.bindVertexArray(catheterObj.v); gl.drawElements(gl.TRIANGLES, catheterObj.count, gl.UNSIGNED_INT, 0);
+        gl.uniform4fv(THICK.u.uMask, [0, 0, 0, 1]);
+        gl.bindVertexArray(bandObj.v); gl.drawElements(gl.TRIANGLES, bandObj.count, gl.UNSIGNED_INT, 0);
+      }
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.enable(gl.SCISSOR_TEST);
@@ -410,7 +468,8 @@
     gl.useProgram(FLUORO.p);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.uniform1i(FLUORO.u.uT, 0);
-    gl.uniform1f(FLUORO.u.uContrast, st.contrast ? 1 : 0.12);
+    // Keep the shaft visible through overlapping branches in the paired close-up.
+    gl.uniform1f(FLUORO.u.uContrast, st.contrast ? (paired ? 0.23 : 1) : (paired ? 0.035 : 0.12));
     gl.uniform1f(FLUORO.u.uTime, time * 0.001);
     gl.uniform2fv(FLUORO.u.uRes, [vp[2], vp[3]]);
     gl.uniform1f(FLUORO.u.uScale, 300 / st.carm.field);
@@ -424,6 +483,7 @@
   const tags = S.labels.map((l) => { const d = document.createElement("div"); d.className = "tag"; d.textContent = l.name; labelBox.appendChild(d); return d; });
   function placeLabels(cam, vp) {
     const show = st.labels && cam;
+    if (paired) labelBox.style.width = show ? `${vp[2] / devicePixelRatio}px` : "0";
     S.labels.forEach((l, i) => {
       const d = tags[i];
       if (!show) { d.style.display = "none"; return; }
@@ -449,7 +509,8 @@
     $("left").textContent = `${f.left_mm.toFixed(1)} mm to target`;
     const ov = $("overlap");
     ov.textContent = `wall overlap ${f.overlap_mm.toFixed(2)} mm`;
-    ov.className = f.overlap_mm > 1.0 ? "warn" : "";
+    if (paired) ov.title = `Wall overlap: wire ${f.wire.overlap_mm} mm, catheter ${f.catheter.overlap_mm} mm`;
+    ov.className = (paired ? f.unsafe : f.overlap_mm > 1.0) ? "warn" : "";
     wireHud(f);
     $("play").textContent = st.playing ? "Pause" : "Play";
   }
@@ -460,9 +521,16 @@
   function wireHud(f) {
     if (!wireFrames) return;
     const w = f.wire;
-    const bend = w.bend_r_mm == null ? "straight" : `tightest bend ${w.bend_r_mm.toFixed(1)} mm`;
-    $("wireread").textContent = `wall force ${(1e3 * w.wall_n).toFixed(1)} mN · ${bend} · ` +
-      `hand turned ${Math.round(w.hub_deg)}°, tip ${Math.round(w.tip_deg)}°`;
+    if (paired) {
+      const mN = n => `${(1e3 * n).toFixed(1)} mN`;
+      $("wireWall").textContent = `Wire wall force ${mN(w.wall_n)}`;
+      $("cathWall").textContent = `Catheter wall force ${mN(f.catheter.wall_n)}`;
+      $("advance").textContent = `Force to advance the wire ${mN(w.advance_force_n)}`;
+    } else {
+      const bend = w.bend_r_mm == null ? "straight" : `tightest bend ${w.bend_r_mm.toFixed(1)} mm`;
+      $("wireread").textContent = `wall force ${(1e3 * w.wall_n).toFixed(1)} mN · ${bend} · ` +
+        `hand turned ${Math.round(w.hub_deg)}°, tip ${Math.round(w.tip_deg)}°`;
+    }
     const c = $("walltrace"), g = c.getContext("2d"), W = c.width, H = c.height;
     g.clearRect(0, 0, W, H);
     const css = getComputedStyle(document.body);
@@ -527,7 +595,7 @@
   });
   canvas.addEventListener("wheel", (e) => {
     e.preventDefault();
-    st.dist = Math.max(radius * 0.3, Math.min(radius * 8, st.dist * Math.exp(e.deltaY * 0.001)));
+    st.dist = Math.max(st.follow ? 10 : radius * 0.3, Math.min(radius * 8, st.dist * Math.exp(e.deltaY * 0.001)));
   }, { passive: false });
   document.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => {
     const [l, c] = b.dataset.view.split(",").map(Number); st.lao = l; st.cra = c; st.panX = st.panY = 0;
@@ -559,6 +627,15 @@
     $("speed").addEventListener("change", (e) => { st.speed = Number(e.target.value); });
     const o = R.outcome || {};
     $("outcome").textContent = o.reached ? `reached ${R.target || "the target"}` : `stopped ${o.left_mm ?? "?"} mm short`;
+    if (paired) {
+      document.body.classList.add("paired");
+      $("follow").addEventListener("change", e => follow(e.target.checked));
+      follow(true);
+      if (o.diverged || frames.some(f => f.unsafe)) {
+        $("outcome").textContent = o.diverged ? "Solver diverged" : "Device safety limit exceeded";
+        $("outcome").className = "warn";
+      }
+    }
     if (wireFrames) $("wiredata").style.display = "flex";
     window.addEventListener("keydown", (e) => {
       if (e.code === "Space") { e.preventDefault(); $("play").click(); }

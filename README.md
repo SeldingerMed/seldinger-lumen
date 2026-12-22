@@ -156,6 +156,24 @@ folder written by `lumen import`, or generated anatomy (`arch`, `tortuous`, `bif
 `tube`). The 3D view has three looks: Monitor (dark, see-through red vessels), Anatomy
 (solid vessels on a light page) and Glass (glowing, nearly clear walls).
 
+To watch a catheter follow a wire around a bend, run this short example:
+
+```bash
+lumen view head-neck-cta --target "left common carotid artery" --run --catheter chaperon-5f --steps 32 --save-run pair.json --out pair.html
+lumen view head-neck-cta --replay pair.json --out replay.html
+```
+
+The script alternates four wire pushes with four catheter pushes. The gold tube is the
+catheter. Its pale tip band appears as a dark band on the simulated C-arm. Both views
+follow the devices. Clear **Follow devices** to see the whole scan. The band and shaft
+widths are display choices.
+
+Below the timeline, read the force each device puts on the vessel wall and the force
+to advance the wire inside the catheter, in millinewtons. That last number is the mean
+drag during the step. It turns negative when the moving catheter pulls the wire forward.
+The graph tracks the wire’s wall force. Paired runs save both paths in `lumen-replay/1`.
+One-wire runs still use `lumen-replay/0`.
+
 
 ## Python API
 

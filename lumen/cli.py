@@ -1303,6 +1303,8 @@ def cases_main(argv=None, prog=None) -> None:
 
 
 def view_main(argv=None, prog=None) -> None:
+    from lumen.catheter import CATHETERS
+
     parser = argparse.ArgumentParser(
         prog=prog,
         description="Open anatomy in a viewer: the vessels in 3D, which you can turn and zoom, "
@@ -1313,6 +1315,8 @@ def view_main(argv=None, prog=None) -> None:
                                         "an asset .json, or arch / tortuous / bifurcation / tube")
     parser.add_argument("--target", help="vessel name (or node id) to aim the wire at")
     parser.add_argument("--run", action="store_true", help="drive a wire to --target and replay it")
+    parser.add_argument("--catheter", choices=sorted(CATHETERS),
+                        help="with --run, advance the wire and then follow it with this catheter")
     parser.add_argument("--steps", type=int, default=400, help="most steps for --run (default 400)")
     parser.add_argument("--replay", help="a saved run (.json) to replay")
     parser.add_argument("--save-run", help="also save the --run as a replay file here")
@@ -1327,6 +1331,8 @@ def view_main(argv=None, prog=None) -> None:
         parser.error("--replay shows a saved run; it cannot be combined with --run or --save-run")
     if args.save_run and not args.run:
         parser.error("--save-run needs --run")
+    if args.catheter and not args.run:
+        parser.error("--catheter needs --run")
     if args.run and args.steps < 1:
         parser.error("--steps must be a positive whole number")
 
@@ -1356,7 +1362,8 @@ def view_main(argv=None, prog=None) -> None:
             node = resolve_target(anatomy.names, anatomy.asset, args.target)
         except (KeyError, ValueError) as exc:
             parser.error(str(exc))
-        print(f"Driving a wire to {args.target} ...", flush=True)
+        devices = f"a wire and {args.catheter} catheter" if args.catheter else "a wire"
+        print(f"Driving {devices} to {args.target} ...", flush=True)
         try:
             # a shipped case or an imported scan gets the wire an operator would use on the
             # route and its guide catheter parked where an operator would, as cases.make_env and
@@ -1364,9 +1371,13 @@ def view_main(argv=None, prog=None) -> None:
             # be generated anatomy saved) keep the microwire from the entry
             real = anatomy.source.get("kind") in ("case", "import")
             env = TreeNavEnv(anatomy.asset, target_node=node, max_steps=args.steps,
-                             wire="auto" if real else "micro",
+                             wire="auto" if real else "micro", catheter=args.catheter,
+                             terminate_on_unsafe=args.catheter is not None,
                              guide_radius_mm="auto" if real else None, **record.ENV_DEFAULTS)
-            replay = record.record(env, steps=args.steps, anatomy=args.anatomy, target=args.target)
+            policy = record.PairedAdvance() if args.catheter else None
+            replay = record.record(env, policy, steps=args.steps, anatomy=args.anatomy, target=args.target)
+        except ValueError as exc:
+            parser.error(str(exc))
         except ImportError as exc:
             parser.error(f"--run needs the solver: pip install -e '.[solver]' ({exc})")
         o = replay["outcome"]
@@ -1375,7 +1386,10 @@ def view_main(argv=None, prog=None) -> None:
         print(("  reached it" if o["reached"] else f"  stopped {o['left_mm']} mm short")
               + f" in {o['steps']} steps; most wall overlap {o['max_overlap_mm']} mm")
         bend = o.get("tightest_bend_mm")
-        print(f"  wire: peak wall force {1e3 * o.get('peak_wall_force_n', 0.0):.1f} mN "
+        if args.catheter and replay["frames"][-1]["unsafe"]:
+            print("  stopped at a device safety limit")
+        source = "both devices" if args.catheter else "wire"
+        print(f"  {source}: peak wall force {1e3 * o.get('peak_wall_force_n', 0.0):.1f} mN "
               "(device-referenced, see lumen wires); tightest bend "
               + (f"{bend} mm radius" if bend is not None else "none"))
         if args.save_run:
