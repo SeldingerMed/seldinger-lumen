@@ -64,7 +64,7 @@ def load(name: str):
 
 
 def make_env(name: str, target: str, **kwargs):
-    """A navigation environment on a shipped case, aimed at a vessel by name or node id."""
+    """Aim at a vessel by name or node id. TreeNavEnv options include draw_physics and physics_seed."""
     from lumen.scan.pipeline import make_env as _make
 
     folder = case_folder(name)

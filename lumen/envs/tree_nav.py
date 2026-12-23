@@ -149,6 +149,20 @@ def pick_wire(tree: VascularTree, route: list[int]) -> str:
 
 class TreeNavEnv:
     _pair = None
+    _ranges = None
+    _physics = None
+    physics_seed = None
+
+    @property
+    def physics(self):
+        """This episode's draws only, or None under fixed physics."""
+        return None if self._physics is None else self._physics.copy()
+
+    def _physics_info(self):
+        if self._physics is None:
+            return {}
+        return {"physics": self.physics, "physics_seed": self.physics_seed}
+
     _hub_turn = 0.0            # radians the hand has turned the wire since reset (per instance)
 
     def __init__(self, asset, target_node=None, target_frac=1.0, max_insertion=2.0,
@@ -163,13 +177,18 @@ class TreeNavEnv:
                  vbd_iterations: int | None = None, aim_tip: bool = False,
                  start_node: str | None = None, wire: str = "micro",
                  bend_stiffness: float | None = None, grip_strain: float | None = 0.02,
-                 wall_friction: float = WALL_FRICTION, *, catheter=None, n_envs=1):
+                 wall_friction: float = WALL_FRICTION, *, catheter=None, n_envs=1,
+                 draw_physics=False, physics_seed=None):
         """Set ``catheter`` to a preset (``"straight"``, ``"chaperon-5f"``, ``"sl-10"``)
         or pass a ``lumen.catheter.Catheter``
         for a wire and catheter in one tree. The action then takes four values in
         [-1, 1]: wire feed and turn, then catheter feed and turn. The pair requires
         finite, non-negative ``feed_stop_pen_mm`` (no opt-out). The two entries
         in info named wire and catheter report vessel overlap in mm and force in N.
+
+        ``draw_physics=True`` samples friction and bend scales on each reset. A dictionary
+        selects only the named ranges (see ``lumen.wire_data.parameter_ranges``). Pass
+        ``physics_seed`` for the initial draw, then ``reset(seed=...)`` for a specific episode.
 
         ``density`` is the wire's mass per cubic millimetre in the solver's units (None
         gives 1e-2, see below). ``feed_stop_pen_mm`` stops feeding, for the rest of a step,
@@ -384,7 +403,13 @@ class TreeNavEnv:
             self.observation_space = spaces.Box(-np.inf, np.inf, (5,), np.float32)
         if catheter is not None:
             self._pair = PairedDrive(self, catheter)
-        self.reset()
+        self._base_catheter = catheter
+        if draw_physics is not False:
+            from lumen.wire_data import draw_ranges
+            self._ranges = draw_ranges(draw_physics, wire, paired=catheter is not None)
+        elif physics_seed is not None:
+            raise ValueError("physics_seed requires draw_physics")
+        self.reset(seed=physics_seed)
 
     def _route_seed(self, s_nodes: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Interpolate route centerline points and frame normals at seed arc-lengths."""
@@ -634,6 +659,24 @@ class TreeNavEnv:
 
     def reset(self, *, seed=None, options=None):           # seed accepted for the Gym contract
         from lumen.newton.sim import NewtonGuidewireSim
+        bend, mu = self.bend_stiffness, self.wall_friction
+        if self._ranges is not None:
+            from dataclasses import replace
+            if seed is None:
+                seed = getattr(self, "_next_seed", None)
+            if seed is None:
+                seed = int(np.random.default_rng().integers(2**53))
+            from lumen.wire_data import sample_parameters
+            draw, self._next_seed = sample_parameters(self._ranges, seed)
+            self._physics, self.physics_seed = draw, int(seed)
+            bend *= draw.get("wire_scale", 1.)
+            mu = draw.get("wall_friction", mu)
+            if self._pair is not None:
+                p = self._base_catheter
+                self._pair.profile = replace(p, bore_friction=draw.get("bore_friction", p.bore_friction),
+                                             bend_stiffness=p.bend_stiffness * draw.get("catheter_scale", 1.))
+            # Stiffness lives in the Newton model and affects the seated pose too.
+            self.sim = None
         if getattr(self, "sim", None) is None:
             if self._pair is None:
                 seed = self._device_points(n=self.wire_nodes)
@@ -652,10 +695,9 @@ class TreeNavEnv:
                                           device=self.device, tree=self.tree,
                                           route_centerline=np.asarray(self.route_frame.points),
                                           density=self.density,
-                                          bend_stiffness=self.bend_stiffness,
+                                          bend_stiffness=bend,
                                           bend_grade=self.bend_grade,
-                                          mu_along=self.wall_friction,
-                                          mu_across=self.wall_friction, **extra)
+                                          mu_along=mu, mu_across=mu, **extra)
             if self._pair is None:
                 self._settle()
             else:
@@ -677,7 +719,7 @@ class TreeNavEnv:
         if self._pair is not None:
             self._pair.reset(self)
         self._prev = abs(self._tip_s - self.target_s)
-        return self._obs(self._features()), {}
+        return self._obs(self._features()), self._physics_info()
 
     def _solver_substeps(self, dt: float) -> int:
         return max(1, int(round(dt * 1e3 / self.substep_ms)))
@@ -809,7 +851,7 @@ class TreeNavEnv:
             "wall_pressure_max": 0.0, "wall_load_impulse": 0.0,
             "wall_load_units": "sim_units", "wall_force_n": 0.0,
             "hub_turn": float(self._hub_turn),
-            "success": False, "diverged": True, "off_route": True}
+            "success": False, "diverged": True, "off_route": True, **self._physics_info()}
 
     def step(self, action):
         if self._pair is not None:
@@ -969,5 +1011,5 @@ class TreeNavEnv:
                 "success": success, "safe_success": safe_success,
                 "unsafe": unsafe, "edge": f["edge"], "off_route": not on_route,
                 "twist": twist, "tip_roll": self._tip_roll(),
-                "hub_turn": float(self._hub_turn)}
+                "hub_turn": float(self._hub_turn), **self._physics_info()}
         return obs, float(reward), terminated, self.steps >= self.max_steps, info

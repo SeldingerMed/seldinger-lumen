@@ -419,7 +419,7 @@ def summary_lines(report: dict, out_dir) -> list[str]:
 def make_env(folder: str | Path, target: str, **kwargs):
     """A navigation environment on imported anatomy, aimed at a vessel by name or a node id.
 
-    ``kwargs`` go to ``lumen.envs.tree_nav.TreeNavEnv`` (``max_steps``, ``device``, ...). The
+    ``kwargs`` go to ``lumen.envs.tree_nav.TreeNavEnv`` (``draw_physics``, ``physics_seed``, ...). The
     wire is the one an operator would use on the route (``wire="auto"``), and the guide catheter
     is parked where an operator would park it (``guide_radius_mm="auto"``), unless given.
     """
