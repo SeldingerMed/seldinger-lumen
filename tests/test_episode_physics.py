@@ -120,6 +120,9 @@ def test_sensitivity_counts_the_whole_episode():
     assert summarize([dict(start, max_pen=.3), end])["safe_reached"]
     for failure in ("diverged", "bore_conflict"):
         assert not summarize([dict(end, **{failure: True})])["safe_reached"]
+    for partial in (0., float("nan")):
+        failure = summarize([start, dict(end, diverged=True, wall_force_n=partial)])
+        assert failure["peak_n"] is None and failure["overlap_mm"] is None
     with pytest.raises(ValueError, match="finite"):
         summarize([dict(start, wall_force_n=float("nan")), end])
 
@@ -128,27 +131,89 @@ def test_real_sensitivity_arm():
     pytest.importorskip("newton")
     from lumen.experiments.parameter_sweep import attempt
 
-    row = attempt("head-neck-cta", "right anterior cerebral artery", True, "bore_friction", "low")
+    row = attempt("head-neck-cta", "right anterior cerebral artery", True, "bore_friction", "low", wire="micro")
     assert row["draw"] == {"bore_friction": wire_data.BORE_PROXY[0]}
     assert row["steps"] > 0 and not row["diverged"]
     assert row["peak_n"] > 0
 
 
-def test_paired_stall_preserves_the_last_peak(monkeypatch):
+@pytest.mark.parametrize("later_reach", [False, True])
+def test_paired_stall_preserves_the_last_peak(monkeypatch, later_reach):
     from lumen.experiments import parameter_sweep as sweep
 
     class Stalled:
-        max_steps, wire, physics = 400, "micro", None
+        max_steps, wire, physics = 13 if later_reach else 11, "micro", None
         start_node, target_node, L = "a", "b", 80.
         steps = 0
 
         def step(self, action):
             self.steps += 1
             rod = {"tip_mm": 1.}
-            return None, None, False, False, dict(wire=rod, catheter=rod, unsafe=False,
-                                                  max_pen=.1, success=False, wall_force_n=self.steps)
+            success = self.steps == 13
+            unsafe = later_reach and self.steps == 12
+            return None, None, success, self.steps == self.max_steps, dict(
+                wire=rod, catheter=rod, unsafe=unsafe, max_pen=.4 if unsafe else .1,
+                success=success, wall_force_n=self.steps)
 
     monkeypatch.setattr(sweep.cases, "make_env", lambda *a, **kw: Stalled())
     row = sweep.attempt("test", "target", True)
-    assert row["stalled"] and row["steps"] == 11 and row["peak_n"] == 11
-    assert not row["reached"]
+    assert row["stalled"] is (not later_reach)
+    assert row["steps"] == row["peak_n"] == Stalled.max_steps
+    assert row["reached"] is later_reach and not row["safe_reached"]
+
+
+@pytest.mark.parametrize("catheter", [None, "straight"])
+def test_failed_draw_reapplies_last_command(tmp_path, monkeypatch, catheter):
+    from lumen.viewer import record
+
+    env = scan(draw_physics=True, physics_seed=11, catheter=catheter)
+    seen = []
+    original = env.step
+
+    def fail(action):
+        result = original(action)
+        seen.append(action.tolist())
+        if action[0] < 0:
+            result[-1].update(diverged=True, success=False)
+        return result
+
+    monkeypatch.setattr(env, "step", fail)
+    controls = iter([[x, 0.] + ([0., 0.] if catheter else []) for x in (.25, -.13667)])
+    data = record.record(env, lambda _: next(controls), steps=2, seed=24)
+    path = tmp_path / "failed.json"
+    record.save(data, path)
+    saved = record.load(path)
+    assert saved["outcome"]["failed_step"]["action"] == seen[1]
+    assert record.verify_draw(env, saved)
+    assert seen[:2] == seen[2:]
+    del data["outcome"]["failed_step"]
+    record.save(data, path)
+    with pytest.raises(ValueError, match="failed_step"):
+        record.load(path)
+
+
+def test_wire_scale_requires_the_baseline_preset(monkeypatch):
+    from lumen.experiments import parameter_sweep as sweep
+
+    monkeypatch.setattr(sweep.cases, "make_env", lambda *a, **kw: pytest.fail("unexpected setup"))
+    with pytest.raises(ValueError, match="baseline wire"):
+        sweep.attempt("case", "target", False, "wire_scale", "low")
+
+
+def test_wire_controls_and_report_extension(tmp_path):
+    import numpy as np
+    from lumen.viewer import record
+
+    env = scan(draw_physics=True, physics_seed=11)
+    commands = iter([.12345, [[.375, .125]]])
+    run = record.record(env, lambda _: next(commands), steps=2, seed=11)
+    assert [f["action"] for f in run["frames"][1:]] == [[float(np.float32(.12345))], [.375, .125]]
+    run["access"] = {"status": "example"}
+    assert record.verify_draw(env, run)
+    del run["frames"][1]["action"]
+    path = tmp_path / "bad.json"
+    record.save(run, path)
+    with pytest.raises(ValueError, match="controls"):
+        record.load(path)
+    with pytest.raises(ValueError, match="controls"):
+        record.verify_draw(env, run)

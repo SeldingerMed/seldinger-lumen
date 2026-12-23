@@ -88,6 +88,34 @@ Each step's peak wall load is also reported as a device-referenced force, `info[
 
 It is the largest load on any one patch of wall during the step, so it can exceed the hand's push. A wire bent inside a narrow vessel presses on the wall with its own stiffness. In vessels under about 1 mm across, the wall's contact band (it starts pushing 0.3 mm before the wire touches) adds to that, and the largest readings come from there.
 
+## Drawing parameters
+
+Set `draw_physics=True` on `TreeNavEnv`, `cases.make_env` or `lumen.scan.pipeline.make_env` to draw new friction coefficients and bending stiffness scales at each reset. Leave it off for the fixed presets. This example records the first five controls or stops earlier if the episode ends.
+
+```python
+from lumen import cases
+from lumen.viewer import record
+from lumen.wire_data import parameter_ranges
+
+env = cases.make_env("head-neck-cta", "right anterior cerebral artery",
+                     draw_physics=True, physics_seed=17, device="cpu")
+print(parameter_ranges(env.wire), env.physics)
+run = record.record(env, steps=5, seed=17)
+assert record.verify_draw(env, run)
+```
+
+`physics_seed` selects the first draw at construction. `reset(seed=17)` repeats it. A reset without a seed advances the sequence. `record.record` resets too, so pass its `seed` to select a particular episode. Use the same anatomy, device presets, overrides, solver and software versions for replay. `record.save(run, path)` and `record.load(path)` preserve the seed, ranges, draw and controls. `verify_draw` reruns the controls, including the last one if the solver failed, and compares all recorder fields at their saved precision. It does not verify extra reports attached by the caller.
+
+Both reset and step return the draw in `info["physics"]` and the seed in `info["physics_seed"]`. To vary just one quantity, pass a dictionary instead of `True`, e.g. `draw_physics={"wall_friction": (0.025, 0.035)}`. Each interval must lie inside `parameter_ranges(env.wire, paired=True)` for a pair, or `parameter_ranges(env.wire)` for a wire alone. Equal endpoints pin a value. Omitted quantities stay fixed. The draws are independent and uniform, a modelling choice rather than a distribution measured in devices. Friction draws replace the configured coefficients. Each scale multiplies the configured bending stiffness, preserving any grading along the wire.
+
+| Name | Range (rounded for display) | Basis |
+|---|---|---|
+| `wall_friction` | 0.02 to 0.04 | Lin et al., Fig. 5, control catheter sliding on porcine aorta in buffer. Lumen applies this proxy to contact with the vessel wall. |
+| `wire_scale`, `0.035` | 0.333 to 2.5 | Distal EI of 2 to 15 N·mm² divided by the 6 N·mm² preset (Qiu et al., Table 1). |
+| `wire_scale`, `micro` | 0.790 to 1.702 | Tip buckling loads over 10 mm, 0.0065 to 0.014 N from the phenox manufacturer chart above, divided by the preset’s predicted load. At fixed length the Euler load scales with EI. |
+| `bore_friction`, pair only | 0.003 to 0.1 | [Zhao et al. (2026)](https://doi.org/10.1299/jamdsm.2026jamdsm0014), Figs. 6 and 8a. Coated guidewire against PTFE: about 0.003 in heparinized saline at 0.2 mm/s and 0.015 N, about 0.1 in saline at 0.1 mm/s. These two conditions anchor a model interval, not the extrema of all tests or a measurement inside a specific catheter. |
+| `catheter_scale`, pair only | 0.296 to 1.296 | Qiu et al., Table 1: the five intermediate guides had distal EI of 8 to 35 N·mm², median 27. Lumen transfers their relative spread to each catheter, not their absolute stiffness. |
+
 ## Modelling limits
 
 - Only the distal 30 mm of the wire is simulated. The hand drives its proximal end, so the shaft behind it is perfectly stiff and transmits push and twist without loss.

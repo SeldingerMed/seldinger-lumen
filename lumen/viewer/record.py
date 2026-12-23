@@ -129,6 +129,8 @@ def record(env, policy=None, steps: int = 400, *, anatomy: str = "", target: str
     outcome = {"reached": False, "steps": 0, "left_mm": frames[0]["left_mm"]}
     for k in range(1, steps + 1):
         action = np.asarray(policy(info), np.float32)
+        if drawn and pair is None:
+            action = action.ravel()  # canonical shape accepted by the single-wire parser
         _, _, term, trunc, info = env.step(action)
         stop = stop_after is not None and stop_after(action, info)
         frame = _frame(env, k, action, info, track)
@@ -287,8 +289,9 @@ def _check_paired_step(path, step, force):
 def _check_draw(data):
     from lumen.wire_data import draw_ranges, sample_parameters
 
-    paired = data["version"] == PAIRED_REPLAY_VERSION
-    if not isinstance(data.get("wire"), str) or not isinstance(data.get("physics_ranges"), dict):
+    paired = data.get("version") == PAIRED_REPLAY_VERSION
+    if (data.get("version") not in (REPLAY_VERSION, PAIRED_REPLAY_VERSION)
+            or not isinstance(data.get("wire"), str) or not isinstance(data.get("physics_ranges"), dict)):
         raise ValueError("invalid physics ranges or wire")
     ranges = draw_ranges(data["physics_ranges"], data["wire"], paired=paired)
     expected, _ = sample_parameters(ranges, data.get("physics_seed"))
@@ -297,17 +300,50 @@ def _check_draw(data):
             or ("bore_friction" in draw and draw["bore_friction"] != data.get("bore_friction"))):
         raise ValueError("physics draw does not match the recorded seed and ranges")
 
+    outcome = data.get("outcome")
+    if not isinstance(outcome, dict) or not all(isinstance(data.get(key), str) for key in ("anatomy", "target")):
+        raise ValueError("missing physics replay outcome, anatomy or target")
+    if "failed_step" in outcome or outcome.get("diverged"):
+        failed = outcome.get("failed_step")
+        if not isinstance(failed, dict) or outcome.get("diverged") is not True:
+            raise ValueError("inconsistent failed_step in physics replay")
+        if paired:
+            _check_paired_step("physics replay", failed, failed.get("advance_force_n"))
+        else:
+            _check_wire_action(failed.get("action"))
+    frames = data.get("frames")
+    if not isinstance(frames, list) or not frames or not all(isinstance(f, dict) for f in frames):
+        raise ValueError("invalid physics replay frames")
+    for frame in frames:
+        if paired:
+            if not isinstance(frame.get("wire"), dict):
+                raise ValueError("missing wire in physics replay")
+            _check_paired_step("physics replay", frame, frame["wire"].get("advance_force_n"))
+        else:
+            _check_wire_action(frame.get("action"))
+
+
+def _check_wire_action(action):
+    if not (isinstance(action, list) and len(action) in (1, 2) and all(_number(x) for x in action)):
+        raise ValueError("expected one or two finite wire controls")
+
 
 def verify_draw(env, replay: dict) -> bool:
     """Re-run saved controls in an equivalently configured environment, including failed steps."""
     _check_draw(replay)
+    if (getattr(env, "_pair", None) is not None) != (replay["version"] == PAIRED_REPLAY_VERSION):
+        raise ValueError("drawn replay mismatch: device configuration")
+    if getattr(env, "physics", None) is None or env.wire != replay["wire"]:
+        raise ValueError("drawn replay mismatch: physics or wire")
     actions = [frame["action"] for frame in replay["frames"][1:]]
     if "failed_step" in replay["outcome"]:
         actions.append(replay["outcome"]["failed_step"]["action"])
     commands = iter(actions)
     actual = record(env, lambda _: next(commands), len(actions), anatomy=replay["anatomy"],
                     target=replay["target"], seed=replay["physics_seed"])
-    if json.dumps(actual, sort_keys=True, allow_nan=False) != json.dumps(replay, sort_keys=True, allow_nan=False):
+    # Only the recorder's output is reproducible. The caller owns extra reports such as access.
+    expected = {key: replay.get(key) for key in actual if key in replay}
+    if json.dumps(actual, sort_keys=True, allow_nan=False) != json.dumps(expected, sort_keys=True, allow_nan=False):
         raise ValueError("drawn replay mismatch")
     return True
 
