@@ -382,17 +382,63 @@ def test_no_double_load_at_rim(ids):
             else:
                 assert f.numpy()[ids[3], 0] == pytest.approx(20., abs=.001)
 
+
 def test_tight_pair_survives_first_two_cycles():
-    pytest.importorskip("warp")
-    pytest.importorskip("newton")
     from lumen import cases
 
     env = cases.make_env("head-cta-aneurysm", "j2", start_node="inlet", guide_radius_mm=None,
                          device="cpu", catheter="sl-10", wire="micro", device_radius_mm=.178,
                          tip_deg=0., wire_nodes=16, terminate_on_unsafe=True)
     assert env.sim.solver.bore_clearance == pytest.approx(.032)
+    assert env._pair is not None
+    trials = []
     for action in [[1, 0, 0, 0], [0, 0, 1, 0]] * 2:
         info = env.step(action)[-1]
         assert not info.get("bore_conflict") and not info["unsafe"]
         assert env._pair._span(env.sim) >= 2.
-    assert 0 < info["wire"]["bore_offset_mm"] <= env.sim.solver.bore_clearance
+        assert 0 < info["wire"]["bore_offset_mm"] <= env.sim.solver.bore_clearance
+        trials.append(info["wire"]["trial_offset_mm"])
+    assert max(trials) > env.sim.solver.bore_clearance
+
+
+@pytest.mark.parametrize("excess,corrected", [(.002, True), (.2, False)])
+def test_bore_projection_is_two_way_and_bounded(excess, corrected):
+    env = _straight()
+    env.step([0., 0., 0., 0.])  # allocate the solver position history
+    sim, drive = env.sim, env._pair
+    assert drive is not None
+    state = sim.state_0
+    ids = sim.bodies + sim.cath_bodies
+    wire, catheter = sim.bodies[4], sim.cath_bodies[1]
+    q = state.body_q.numpy().copy()
+    q[wire, 0] += sim.solver.bore_clearance + excess
+    state.body_q.assign(q)
+    vel = state.body_qd.numpy().copy()
+    vel[ids, 0] = 1.
+    state.body_qd.assign(vel)
+    history = sim.solver.body_q_prev.numpy().copy()
+    assert not drive._span(sim)
+    assert drive._project(sim) is corrected
+    current = state.body_q.numpy()
+    if corrected:
+        assert drive._span(sim) >= drive.spacing
+        assert drive.bore.offset <= sim.solver.bore_clearance
+        assert current[wire, 0] < q[wire, 0]
+        assert current[catheter, 0] > q[catheter, 0]
+        hands = [sim.bodies[0], sim.cath_bodies[0]]
+        np.testing.assert_array_equal(current[hands], q[hands])
+    else:
+        np.testing.assert_array_equal(current, q)
+        np.testing.assert_array_equal(sim.solver.body_q_prev.numpy(), history)
+    np.testing.assert_allclose(state.body_qd.numpy(), vel, atol=1.e-6)
+
+
+def test_small_preexisting_breach_is_not_repaired():
+    env = _straight()
+    sim = env.sim
+    q = sim.state_0.body_q.numpy().copy()
+    q[sim.bodies[4], 0] += sim.solver.bore_clearance + .002
+    sim.state_0.body_q.assign(q)
+    info = env.step([.5, 0., 0., 0.])[-1]
+    assert info["unsafe"] and info["bore_conflict"] and info["dt_s"] == 0.
+    np.testing.assert_array_equal(sim.state_0.body_q.numpy(), q)

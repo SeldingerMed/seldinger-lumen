@@ -31,6 +31,24 @@ def test_longer_strokes(technique, order):
     assert drive({}) == [1., 0., 0., 0.]
 
 
+def test_follow_holds_the_wire_after_entry():
+    from lumen.experiments.paired_routes import Operator
+
+    wire = np.array([[0., 0., 10.]])
+    sim = SimpleNamespace(body_positions=lambda: wire,
+                          catheter_positions=lambda: np.array([[0., 0., 1.], [0., 0., 3.]]))
+    env = SimpleNamespace(sim=sim, _tip_s=10., _branch_mm=[6.], tree=SimpleNamespace(blend_len=4.))
+    drive = Operator(env, "follow")
+    assert drive({}) == [1., 0., 0., 0.]
+    assert drive({}) == [0., 0., 1., 0.]
+    env._tip_s += .1
+    assert drive({}) == [0., 0., .5, 0.]
+    wire[0, 2] = 5.
+    assert drive({}) == [1., 0., 0., 0.]
+    drive.hold = True
+    assert drive({}) == [0.] * 4
+
+
 def test_narrow_vessel_stops_before_first_action():
     from lumen.experiments.paired_routes import _run
 
@@ -60,10 +78,14 @@ def test_pair_enters_branch(route, edge, status, tmp_path):
     assert 0 < report["bore_offset_mm"] <= report["clearance_mm"]
     if route == "left-m1":
         assert report["clearance_mm"] == pytest.approx(.032)
-        assert report["start"] == "j7"
+        assert report["start"] == "j9"
+        assert report["start_wire_edge"] == report["start_catheter_edge"] == "e20"
+        assert report["trial_offset_mm"] > report["clearance_mm"]
+        assert report["technique"] == "follow"
+        assert replay["frames"][-2]["action"] == [0., 0., .5, 0.]
         assert report["start_wire_mm"] < report["branch_mm"]
         assert report["start_catheter_mm"] < report["start_wire_mm"]
-        assert report["branch_mm"] + 4 < report["catheter_mm"] < report["wire_mm"]
+        assert report["branch_mm"] + report["blend_mm"] < report["catheter_mm"] < report["wire_mm"]
         assert replay["frames"][-1]["dt_s"] == pytest.approx(.05)
     for rod in ("wire", "catheter"):
         assert report[rod + "_overlap_mm"] == 0.

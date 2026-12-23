@@ -58,7 +58,7 @@ class _Bore:
     def __init__(self, wire, cath, clearance):
         self.offset = 0.
         self.delta = np.zeros(3)
-        self.station = 0.
+        self.station = self.axis = 0.
         self.length = self._measure(np.asarray(wire, float), np.asarray(cath, float), clearance)
 
     def _record(self, stations, delta, axis):
@@ -85,6 +85,8 @@ class _Bore:
         norm2 = (segments * segments).sum(axis=1)
         if np.any(norm2 <= 0.):
             return 0.
+        # _bore_path uses a uniform number of facets per parent link,
+        # either eight or (for a straight rod) one. Retain material indices.
         station = np.linspace(0., count, len(wire))
         scale = count / (len(wire) - 1)
         a, v = wire[:-1], np.diff(wire, axis=0)
@@ -143,6 +145,10 @@ class _Bore:
                 split[batch] = upper > target
             if not split.any():
                 return float(length) if self.offset <= clearance else 0.
+            # Limit work on degenerate or near-tangent inputs; exhaustion
+            # never certifies a fit. Allow at least the original facet count.
+            if split.sum() > max(4096, len(wire)):
+                return 0.
             mid = .5 * (left[split] + right[split])
             left, right = np.vstack((left[split], mid)), np.vstack((mid, right[split]))
             s, e = ends[split].T
