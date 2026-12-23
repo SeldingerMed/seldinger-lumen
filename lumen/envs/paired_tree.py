@@ -72,6 +72,9 @@ class _Bore:
                 self.axis = axis[i] if np.ndim(axis) else axis
 
     def _measure(self, wire, cath, clearance):
+        if not (np.isfinite(wire).all() and np.isfinite(cath).all()
+                and np.isfinite(clearance) and clearance >= 0.):
+            return 0.
         if len(wire) < 2 or len(cath) < 2 or np.any((np.diff(wire, axis=0)**2).sum(axis=1) < 1.e-12):
             return 0.
         segments = np.diff(cath, axis=0)
@@ -112,7 +115,9 @@ class _Bore:
         # Distances to each individual catheter facet are convex along
         # a wire chord. The best common capsule therefore bounds its peak
         # from above. The nearest distances at the ends bound it from below.
+        certified = False
         for _ in range(21):
+            fits = True
             split = np.zeros(len(left), dtype=bool)
             for i in range(0, len(left), 256):
                 batch = slice(i, i + 256)
@@ -137,29 +142,64 @@ class _Bore:
                     nearest = np.minimum(nearest, gap[rows, col])
                 self._record(ends[batch].ravel(), residual, axis)
                 upper = np.sqrt(upper)
+                if not np.isfinite(upper).all():
+                    return 0.
+                fits &= bool((upper <= clearance).all())
                 # Report within a nanometre, but certify the actual clearance
                 # even if that needs finer subdivision. Never add slack.
                 target = self.offset + 1.e-6
                 if self.offset <= clearance:
                     target = min(clearance, target)
                 split[batch] = upper > target
+            # A reporting-only refinement must not revoke a proved fit.
+            # Every discarded chord was already inside the clearance.
+            certified |= fits
             if not split.any():
                 return float(length) if self.offset <= clearance else 0.
             # Limit work on degenerate or near-tangent inputs; exhaustion
             # never certifies a fit. Allow at least the original facet count.
             if split.sum() > max(4096, len(wire)):
-                return 0.
+                break
             mid = .5 * (left[split] + right[split])
             left, right = np.vstack((left[split], mid)), np.vstack((mid, right[split]))
             s, e = ends[split].T
             m = .5 * (s + e)
             ends = np.vstack((np.column_stack((s, m)), np.column_stack((m, e))))
-        return 0.
+        return float(length) if certified and self.offset <= clearance else 0.
 
 
 def shared_length(wire, cath, clearance):
     """Length between opening planes, zero for any unresolved bore conflict."""
     return _Bore(wire, cath, clearance).length
+
+
+def _project_motion(motion, normals, mobility):
+    """Remove separating motion without changing prescribed nodes or common drift."""
+    out = motion.copy()
+    response = normals * mobility[None, :, None]
+    denom = (normals * response).sum(axis=(1, 2))
+    mobile = denom > 0.
+    normals = normals[mobile]
+    response = response[mobile] / denom[mobile, None, None]
+    if not len(normals):
+        return out
+    # This tolerance is for the motion solve, not the geometric certificate.
+    tol = 64 * np.finfo(float).eps * max(1., np.abs(out).max())
+    for _ in range(64):
+        for normal, direction in zip(normals, response):
+            out -= max(0., np.sum(out * normal)) * direction
+        if (normals * out).sum(axis=(1, 2)).max() <= tol:
+            return out
+    # Nearly opposed constraints converge slowly. Remove their remaining
+    # relative normal motion together in mass-weighted coordinates.
+    scale = np.sqrt(mobility)[:, None]
+    matrix = (normals * scale).reshape(len(normals), -1)
+    residual = (normals * out).sum(axis=(1, 2))
+    correction = np.linalg.lstsq(matrix, residual, rcond=None)[0]
+    out -= scale * correction.reshape(out.shape)
+    if (normals * out).sum(axis=(1, 2)).max() <= tol:
+        return out
+    return None
 
 
 class PairedDrive:
@@ -257,7 +297,7 @@ class PairedDrive:
         self.bore = _Bore(sim.body_positions(), sim.catheter_positions(), sim.solver.bore_clearance)
         return self.bore.length
 
-    def _project(self, sim):
+    def _project(self, sim, idle=(False, False)):
         """Resolve post-solve contact only, never a bad starting pose."""
         limit = sim.solver.bore_clearance
         ids = sim.bodies + sim.cath_bodies
@@ -311,9 +351,17 @@ class PairedDrive:
         # in the position history, without counting projection as motion.
         velocity = qd[ids, :3].astype(float)
         travel = start.astype(float) - qp[ids, :3]
-        for normal, _, response in constraints:
-            velocity -= max(0., np.sum(velocity * normal)) * response
-            travel -= max(0., np.sum(travel * normal)) * response
+        normals = np.stack([n for n, _, _ in constraints])
+        # Quasi-static stops prescribe zero velocity, not fixed positions.
+        speed = mobility.copy()
+        for stopped, part in zip(idle, (slice(0, nw), slice(nw, None))):
+            if stopped:
+                speed[part] = 0.
+                velocity[part] = 0.
+        velocity = _project_motion(velocity, normals, speed)
+        travel = _project_motion(travel, normals, mobility)
+        if velocity is None or travel is None:
+            return False
         moved = np.flatnonzero(mobility > 0.)
         bodies = np.asarray(ids)[moved]
         q[bodies, :3] = trial[moved]
@@ -390,6 +438,7 @@ class PairedDrive:
         totals = dict(load=0., pressure=0., impulse=0., sum=0., drag=0., samples=0, elapsed=0.)
         totals.update(offset=0., trial=0.)
         conflict = False
+        idle = [False, False]
         for k in range(n + 1):
             if not self._finite(sim):
                 return self._failed(env, peaks, loads, totals)
@@ -397,7 +446,7 @@ class PairedDrive:
             peaks = np.maximum(peaks, pen)
             span = self._span(sim)
             totals["trial"] = max(totals["trial"], self.bore.offset)
-            if k and not span and self._project(sim):
+            if k and not span and self._project(sim, idle):
                 peaks = np.maximum(peaks, [env._contain(), env._contain(catheter=True)])
                 span = self._span(sim)
             totals["offset"] = max(totals["offset"], self.bore.offset)
@@ -466,7 +515,8 @@ class PairedDrive:
                     del self.paths[i][keep[i]:]
                 if moves[i]:
                     self.paths[i].append(sim.state_0.body_q.numpy()[ids[0], :3].astype(float))
-                if env.quasi_static and not moves[i] and not twists[i]:
+                idle[i] = env.quasi_static and not moves[i] and not twists[i]
+                if idle[i]:
                     self._stop(env, i)
             loads = np.maximum(loads, sim.solver.rod_loads().max(axis=1))
             env._accumulate_wall(totals)

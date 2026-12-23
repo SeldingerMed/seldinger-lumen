@@ -228,8 +228,9 @@ the two endpoint distances to a catheter facet. The smallest of these
 bounds over all facets bounds the whole chord because distance to a
 segment is convex. Subdivide until the bound and the largest observed
 offset agree to 0.000001 mm or better. That precision is for reporting
-only. Every accepted chord must also fit the exact clearance. If the
-subdivision budget runs out, the check fails.
+only. Every accepted chord must also fit the exact clearance. Exhausting
+subdivision without a fit proof stops the drive. If a fit is already
+proved, report the largest offset observed rather than reject the fit.
 
 After a solve, the two rods can move apart from the contact point in
 proportion to their inverse masses. The hands stay fixed. Each contact
@@ -332,7 +333,8 @@ with the catheter outer radius. Advance is the largest positive mean bore
 resistance during a wire push. Tips are final tracked distances from the
 start. Forces are model outputs, not clinical thresholds.
 
-The last column gives the largest trial offset after the soft solve,
+The last column gives the largest trial offset after vessel containment
+but before bore projection (`trial_offset_mm`),
 the largest offset after containment and the exact clearance, in mm.
 The two peaks need not occur on the same step. A failed pose stays in
 the maximum. The right M1 probe's stored peak rounds to the clearance;
@@ -349,6 +351,7 @@ the unrounded check passed. No extra clearance was used.
 | m1-alternate | sl-10 + micro | bore stop | 7 | 1.367 / 0.280 | 0.000 / 0.000 | 0.94619 / 0.66045 | 0.35873 | 35.68 / 29.12 | 0.062524 / 0.049131 / 0.032000 |
 | m1-close | sl-10 + micro | bore stop | 22 | 1.367 / 0.280 | 0.000 / 0.000 | 0.22469 / 0.55198 | 0.15790 | 21.65 / 19.85 | 0.050058 / 0.050058 / 0.032000 |
 | m1-probe | sl-10 + micro | stalled | 21 | 1.367 / 0.280 | 0.000 / 0.000 | 0.61320 / 1.67535 | 0.09544 | 19.22 / 18.15 | 0.044797 / 0.032000 / 0.032000 |
+
 In `left-m1-follow`, the wire and catheter started at 30.10 and 24.17 mm,
 both on the internal carotid. The junction was at 32.12 mm. After seven
 alternating pushes, the operator requested five short catheter strokes,

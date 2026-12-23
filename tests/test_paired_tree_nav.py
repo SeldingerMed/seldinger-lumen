@@ -442,3 +442,63 @@ def test_small_preexisting_breach_is_not_repaired():
     info = env.step([.5, 0., 0., 0.])[-1]
     assert info["unsafe"] and info["bore_conflict"] and info["dt_s"] == 0.
     np.testing.assert_array_equal(sim.state_0.body_q.numpy(), q)
+
+def test_staggered_coaxial_span_is_certified_despite_reporting_budget():
+    from lumen.envs.paired_tree import shared_length
+    # The catheter joint lies one third along the wire chord. Repeated
+    # bisection can never put it on a dyadic boundary.
+    w = np.array([[0., 0., 0.], [0., 0., 15.]])
+    c = np.array([w[0], [0., 0., 5.], w[1]])
+    assert shared_length(w, c, .032) == pytest.approx(15.)
+    assert shared_length(w, c, 1.e-10) == 0.  # no proof at this depth
+
+
+def test_nonfinite_interior_cannot_certify_a_span():
+    from lumen.envs.paired_tree import shared_length
+    c = np.zeros((7, 3))
+    c[:, 2] = np.arange(7.)
+    w = c.copy()
+    c[3, 0] = np.nan
+    assert shared_length(w, c, .032) == 0.
+    assert shared_length(c, w, .032) == 0.
+
+
+def test_opposing_contacts_preserve_common_and_tangential_motion():
+    from lumen.envs.paired_tree import _project_motion
+    # The second correction pushes the shared node back into the first.
+    normals = np.zeros((2, 3, 3))
+    normals[:, :, 0] = [[1., -1., 0.], [-1., 0., 1.]]
+    motion = np.array([[2., 1., 2.], [1., 2., 3.], [4., 3., 4.]])
+    result = _project_motion(motion, normals, np.ones(3))
+    assert result is not None
+    assert (normals * result).sum(axis=(1, 2)).max() <= 1.e-10
+    np.testing.assert_allclose(result.sum(axis=0), motion.sum(axis=0))
+    np.testing.assert_array_equal(result[:, 1:], motion[:, 1:])
+
+
+def test_idle_hand_stays_stopped_after_final_projection(monkeypatch):
+    env = _straight(quasi_static=True)
+    sim = env.sim
+    advance = sim.step
+    steps = max(env._solver_substeps(.05), 20)
+    calls = 0
+
+    def inject(**kw):
+        nonlocal calls
+        advance(**kw)
+        calls += 1
+        if calls == steps:
+            b = sim.bodies[4]
+            q = sim.state_0.body_q.numpy()
+            q[b, 0] += sim.solver.bore_clearance + .002
+            sim.state_0.body_q.assign(q)
+            vel = sim.state_0.body_qd.numpy()
+            vel[b, 0] = 1.
+            sim.state_0.body_qd.assign(vel)
+
+    monkeypatch.setattr(sim, "step", inject)
+    info = env.step([.01, 0., 0., 0.])[-1]
+    assert calls == steps and not info["unsafe"]
+    assert info["wire"]["trial_offset_mm"] > sim.solver.bore_clearance
+    assert info["wire"]["bore_offset_mm"] <= sim.solver.bore_clearance
+    np.testing.assert_array_equal(sim.state_0.body_qd.numpy()[sim.cath_bodies], 0.)
