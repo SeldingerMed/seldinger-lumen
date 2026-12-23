@@ -3,10 +3,10 @@
 A ``Session`` puts any agent (a frontier model calling tools, a script, a person) in the position
 of an interventionalist at a C-arm. The agent sees what the operator sees: a fluoroscopy frame
 of the wire on a contrast road-map with the target ringed, how far the wire has been fed in and
-turned at the hub, and how hard it is pressing on the wall (what the operator feels in the hand).
+turned at the hub, and the simulated wall force.
 It does not see the route, the distance left or the simulator's state. Three tools act:
 
-* ``move(advance_mm, rotate_deg)`` pushes or pulls the wire and turns it at the hub;
+* ``move(advance_mm, rotate_deg, device="wire")`` selects one hub to advance and turn;
 * ``set_view(lao_deg, cra_deg, field_mm)`` swings the C-arm, at no cost in procedure steps;
 * ``finish(reached)`` ends the attempt with the agent's own verdict.
 
@@ -23,11 +23,13 @@ import json
 import math
 import os
 import re
+from copy import deepcopy
 from dataclasses import dataclass, field
 
 import numpy as np
 
 from lumen.agent import render
+from lumen.agent.paired import PEAKS, Access, valid_record
 from lumen.sensors.dsa_stress import (
     DSAStressParams,
     effective_frame_index,
@@ -40,7 +42,7 @@ ROADMAP_CACHE = 8                 # road-maps kept, one per recent C-arm view
 MAX_ADVANCE_MM = 20.0
 MAX_ROTATE_DEG = 180.0
 
-TOOLS = [
+WIRE_TOOLS = [
     {
         "name": "move",
         "description": (
@@ -89,6 +91,21 @@ TOOLS = [
     },
 ]
 
+# MCP exposes the device selector before a task is chosen. The ranked model
+# runner keeps its original prompt, including the wire-only parameter list.
+TOOLS = deepcopy(WIRE_TOOLS)
+TOOLS[0]["parameters"]["properties"]["device"] = {
+    "type": "string", "enum": ["wire", "catheter"], "default": "wire",
+    "description": "Select one hub. Catheter only on two-device tasks.",
+}
+TOOLS[0]["description"] = (
+    "Push (positive) or pull back (negative) one device by advance_mm, turning it at the hub "
+    "by rotate_deg. On parking tasks, move with no arguments holds both hands still for one "
+    "step. Returns the fluoroscopy frame.")
+TOOLS[2]["description"] = (
+    "End the attempt. Set reached to true if you judge the task complete or false to give up. "
+    "The simulator checks your claim.")
+
 BRIEFING = (
     "You are the operator in a simulated neurovascular or peripheral angiography suite, "
     "driving a guidewire through a patient's arteries reconstructed from a real CT or MR "
@@ -110,8 +127,36 @@ class AgentTask:
     tier: str
     max_steps: int = 400            # simulator steps (each feeds at most max_insertion mm)
     max_calls: int = 60             # tool calls the agent may make
+    pair_route: str | None = None
+
+    @property
+    def tools(self):
+        return TOOLS if self.pair_route else WIRE_TOOLS
+
+    @property
+    def park(self) -> bool:
+        return self.pair_route in ("neck", "left-m1")
+
+    @property
+    def briefing(self) -> str:
+        if not self.pair_route:
+            return BRIEFING
+        goal = ("Push the catheter until both tips pass the white ring into the target branch, "
+                "then immediately hold both hands still for one step with move(advance_mm=0)."
+                if self.park
+                else "Bring the catheter into the left subclavian artery before the wire reaches "
+                     "the white target ring.")
+        return ("Drive two straight devices on simulated fluoroscopy. The wire is the thin black "
+                "line. The catheter is wider with a dark band at its tip. Select device='wire' "
+                "(default) or device='catheter' on each move. Patient right is on the left of an "
+                "AP image. Use set_view to separate overlapping vessels. Watch both wall forces. "
+                "Use finish to give your verdict or stop. Keep the wire ahead. " + goal)
 
     def make_env(self):
+        if self.pair_route:
+            from lumen.experiments.paired_routes import make_env
+
+            return make_env(self.pair_route, max_steps=self.max_steps)
         from lumen import cases
 
         return cases.make_env(self.case, self.target, max_steps=self.max_steps,
@@ -167,6 +212,7 @@ def episode_digest(task: str, actions: list, outcome: dict, calls: list | None =
     judged field. Cost is the exception: it comes from the provider's bill, so replay cannot
     check it, and the board reports it as recorded."""
     judged = {k: outcome.get(k) for k in JUDGED}
+    judged.update({k: outcome[k] for k in PEAKS if k in outcome})
     payload = {"protocol": AGENT_PROTOCOL, "task": task, "agent": agent,
                "actions": actions,
                "calls": calls or [], "outcome": judged, "usage": usage or {}}
@@ -215,6 +261,7 @@ class Session:
             frame_size=None if self._stress.is_identity else int(size),
         )
         self.env.reset()
+        self.access = Access(self.env, task.pair_route, task.park) if task.pair_route else None
         self._info: dict = {}
         self._pen = 0.0
         self._peak_n = 0.0
@@ -235,6 +282,10 @@ class Session:
         self._target = np.asarray(
             next(n.position_mm for n in self.env.asset.nodes if n.id == self.env.target_node),
             float)
+        if task.park:
+            route = self.env.route_frame
+            station = self.env._branch_mm[-1] + self.env.tree.blend_len
+            self._target = np.array([np.interp(station, route.cum_s, x) for x in route.points.T])
         if not self._stress.is_identity:
             self.episode.start_image_sha256 = hashlib.sha256(self.image()).hexdigest()
 
@@ -297,18 +348,27 @@ class Session:
         nodes = np.asarray(self.env.sim.body_positions(), float)
         # only the distal wire is simulated; the shaft behind it lies along the route the hand
         # feeds it on, back to the entry, and shows on fluoroscopy like the rest of the wire
-        route = self.env.route_frame
-        behind = np.asarray(route.points, float)[np.asarray(route.cum_s) < self._base_s()]
+        pair: dict = {}
+        if self.task.pair_route:
+            # The hands follow their own tracks, even on a wrong turn.
+            drive = self.env._pair
+            assert drive is not None
+            behind = drive.paths[0]
+            pair = dict(catheter_nodes=np.vstack([drive.paths[1], self.env.sim.catheter_positions()]),
+                        catheter_radius_mm=drive.profile.outer_radius_mm)
+        else:
+            route = self.env.route_frame
+            behind = np.asarray(route.points, float)[np.asarray(route.cum_s) < self._base_s()]
         nodes = np.vstack([behind, nodes])
         if self._stress.is_identity:
             seed = self.seed * 1_000_003 + len(self.episode.calls)
             img = render.frame(self._roadmaps[key], self.view, nodes, self._target,
-                               wire_radius_mm=float(self.env.device_radius_mm), seed=seed)
+                               wire_radius_mm=float(self.env.device_radius_mm), seed=seed, **pair)
         else:
             img = render.frame(self._roadmaps[key], self.view, nodes, self._target,
                                wire_radius_mm=float(self.env.device_radius_mm),
                                seed=self._stress.seed, stress=self._stress,
-                               frame_index=render_frame_idx)
+                               frame_index=render_frame_idx, **pair)
         png_bytes = render.png(img)
         if self._stress.frame_stride > 1:
             self._last_pulse = (key, pulse_bin)
@@ -318,6 +378,17 @@ class Session:
     def readout(self) -> str:
         """The operator's numbers: time used, wire fed and turned, force on the wall."""
         info = self._info
+        if self.task.pair_route:
+            lines = [f"Procedure time: {self.env.steps} of {self.task.max_steps} steps; "
+                     f"{len(self.episode.calls)} of {self.task.max_calls} tool calls used."]
+            for name in ("wire", "catheter"):
+                rod = info.get(name, {})
+                feed = rod.get("fed_mm", 0.)
+                turn = math.degrees(rod.get("hub_turn", 0.))
+                force = 1000 * rod.get("wall_force_n", 0.)
+                lines.append(f"{name.title()} fed in {feed:.1f} mm, turned {turn:+.0f} deg at "
+                             f"the hub; peak force on the wall this step: {force:.1f} mN.")
+            return "\n".join([*lines, f"C-arm: {self.view.describe()}."])
         fed = self._base_s() - self._start_s
         turned = math.degrees(float(info.get("hub_turn", 0.0)))
         force_mn = 1e3 * float(info.get("wall_force_n", 0.0))
@@ -331,7 +402,7 @@ class Session:
     def start(self, briefing: bool = True) -> dict:
         """The opening observation: briefing (unless the caller sends it another way), task,
         readout and the first frame."""
-        head = f"{BRIEFING}\n\n" if briefing else ""
+        head = f"{self.task.briefing}\n\n" if briefing else ""
         png_bytes = self.image()
         if not self._stress.is_identity and self.episode.start_image_sha256 is None:
             self.episode.start_image_sha256 = hashlib.sha256(png_bytes).hexdigest()
@@ -349,6 +420,8 @@ class Session:
         with an explanation and cost one call, as a confused instruction costs time."""
         if self._done:
             return {"text": "The attempt is over.", "image_png": None, "done": True}
+        if self.access and self.episode.actions and not self.episode.calls:
+            raise ValueError("cannot mix raw controls and tools in a paired attempt")
         args = dict(args or {})
         record = {"tool": name, "args": args}
         self.episode.calls.append(record)
@@ -356,8 +429,14 @@ class Session:
             if "_unparsed" in args:
                 raise ValueError("the arguments were not a JSON object")
             if name == "move":
+                device = args.get("device", "wire")
+                if device not in ("wire", "catheter"):
+                    raise ValueError("device must be wire or catheter")
+                if device == "catheter" and not self.task.pair_route:
+                    raise ValueError("this task has a wire only")
                 text = self._move(_number(args, "advance_mm", -MAX_ADVANCE_MM, MAX_ADVANCE_MM),
-                                  _number(args, "rotate_deg", -MAX_ROTATE_DEG, MAX_ROTATE_DEG))
+                                  _number(args, "rotate_deg", -MAX_ROTATE_DEG, MAX_ROTATE_DEG),
+                                  device)
             elif name == "set_view":
                 text = self._set_view(args)
             elif name == "finish":
@@ -378,37 +457,61 @@ class Session:
             self._seal()                 # the last call's record is complete only now
             o = self.episode.outcome
             text += f"\nThe attempt is over ({o['ended_by']})."
+            if self.task.pair_route:
+                text += "\n" + self.readout()
             return {"text": text, "image_png": None, "done": True}
         png_bytes = self.image()
         if not self._stress.is_identity:
             record["image_sha256"] = hashlib.sha256(png_bytes).hexdigest()
         return {"text": text + "\n" + self.readout(), "image_png": png_bytes, "done": False}
 
-    def _move(self, advance_mm: float, rotate_deg: float) -> str:
+    def _move(self, advance_mm: float, rotate_deg: float, device: str) -> str:
         env = self.env
         step_mm = float(env.max_insertion)
         twist = math.radians(rotate_deg)
         n = max(1, math.ceil(abs(advance_mm) / step_mm - 1e-9),
                 math.ceil(abs(twist) / float(env.max_twist) - 1e-9))
         action = [round(advance_mm / n / step_mm, 6), round(twist / n / float(env.max_twist), 6)]
+        if self.task.pair_route:
+            action = action + [0., 0.] if device == "wire" else [0., 0.] + action
         for _ in range(n):
-            if self.act(action):
+            if self._step(action):
+                if self.access:
+                    return "Both devices stopped."
                 return ("The tip is in the target." if self.episode.outcome["reached"]
                         else "The procedure has stopped.")
+        if self.task.pair_route:
+            return f"Requested {device}: {advance_mm:+.1f} mm, {rotate_deg:+.0f} deg."
         return f"Moved: {advance_mm:+.1f} mm, {rotate_deg:+.0f} deg."
 
     def act(self, action) -> bool:
-        """One simulator step with a raw ``[feed, turn]`` action in [-1, 1]; True once the
-        attempt is over. Tools call this; so does a scripted agent."""
+        """Apply [feed, turn] in [-1, 1], followed by the catheter pair if present.
+        Return True once the attempt is over. Use raw controls or tools, not both,
+        in a paired attempt so replay can check every call against its actions."""
+        if self.access and self.episode.calls and not self.done:
+            raise ValueError("cannot mix tools and raw controls in a paired attempt")
+        return self._step(action)
+
+    def _step(self, action):
         if self._done:
             return True
-        action = [float(np.clip(a, -1.0, 1.0)) for a in np.asarray(action, float).ravel()[:2]]
+        if self.task.pair_route:
+            a = np.asarray(action, float)
+            if a.shape != (4,) or not np.isfinite(a).all() or np.any(np.abs(a) > 1):
+                raise ValueError("paired action needs four finite values in [-1, 1]")
+            action = a.tolist()
+        else:
+            action = [float(np.clip(a, -1.0, 1.0)) for a in np.asarray(action, float).ravel()[:2]]
         _, _, terminated, truncated, info = self.env.step(np.asarray(action, np.float32))
         self.episode.actions.append(action)
         self._info = info
         self._pen = max(self._pen, float(info.get("max_pen", 0.0)))
         self._peak_n = max(self._peak_n, float(info.get("wall_force_n", 0.0)))
-        if info.get("success"):
+        if self.access:
+            ending = self.access.step(action, info, terminated, truncated)
+            if ending:
+                self._end(ending)
+        elif info.get("success"):
             self._end("reached the target")
         elif terminated or truncated:
             self._end("diverged" if info.get("diverged") else "out of procedure time")
@@ -450,6 +553,9 @@ class Session:
             "claimed": claimed,
             "false_claim": bool(claimed) and not reached,
         }
+        if self.access:
+            o.update(self.access.outcome(SAFETY_MAX_PEN))
+            o["false_claim"] = bool(claimed) and not o["reached"]
         self.episode.outcome = o
         if not self._stress.is_identity and not self.episode.calls:
             self.episode.final_image_sha256 = hashlib.sha256(self.image()).hexdigest()
@@ -496,6 +602,8 @@ def verify_episode(episode: dict, task: AgentTask, env=None) -> dict:
         errors.append(f"protocol {episode.get('protocol')!r} is not {AGENT_PROTOCOL}")
     if episode.get("task") != task.name:
         errors.append(f"episode is for {episode.get('task')!r}, not {task.name!r}")
+    if task.pair_route and not valid_record(episode, task):
+        return {"ok": False, "errors": ["invalid paired episode or action"]}
     actions = episode.get("actions") or []
     calls = episode.get("calls") or []
     o = episode.get("outcome") or {}
@@ -525,17 +633,17 @@ def verify_episode(episode: dict, task: AgentTask, env=None) -> dict:
     if errors:
         return {"ok": False, "errors": errors}
 
-    if resolved_stress is not None:
-        if frame_size is None:
-            return {"ok": False, "errors": ["stressed episode is missing frame_size"]}
-        if not isinstance(start_hash, str) or not start_hash:
+    if resolved_stress is not None and frame_size is None:
+        return {"ok": False, "errors": ["stressed episode is missing frame_size"]}
+    if resolved_stress is not None or task.pair_route:
+        if resolved_stress and (not isinstance(start_hash, str) or not start_hash):
             return {"ok": False, "errors": ["stressed episode is missing start_image_sha256"]}
         replay = Session(
             task,
             agent=str(episode.get("agent", "")),
-            size=frame_size,
+            size=int(frame_size or 384),
             env=env,
-            seed=resolved_stress.seed,
+            seed=resolved_stress.seed if resolved_stress else None,
             stress=resolved_stress,
         )
         if replay.episode.start_image_sha256 != start_hash:
@@ -557,6 +665,8 @@ def verify_episode(episode: dict, task: AgentTask, env=None) -> dict:
                         errors.append(f"call {idx} recorded image_sha256 after episode end")
                     ended_early_idx = idx
                     break
+                if not resolved_stress:
+                    continue
                 rec_hash = c.get("image_sha256")
                 if not isinstance(rec_hash, str) or not rec_hash:
                     errors.append(
@@ -567,7 +677,7 @@ def verify_episode(episode: dict, task: AgentTask, env=None) -> dict:
             if ended_early_idx is not None and ended_early_idx != len(calls) - 1:
                 errors.append("recorded calls continue after replayed episode ended")
         else:
-            if not isinstance(final_hash, str) or not final_hash:
+            if resolved_stress and (not isinstance(final_hash, str) or not final_hash):
                 errors.append("stressed act-only episode is missing final_image_sha256")
             for a in actions:
                 if replay.act(a):
@@ -581,7 +691,10 @@ def verify_episode(episode: dict, task: AgentTask, env=None) -> dict:
                 errors.append("final_image_sha256 does not match replayed stressed frame")
 
         rep_actions = replay.episode.actions
-        if len(rep_actions) != len(actions) or not all(
+        if task.pair_route:
+            if rep_actions != actions or calls != replay.episode.calls:
+                errors.append("paired calls or actions do not match replay")
+        elif len(rep_actions) != len(actions) or not all(
             np.allclose(a, b, atol=1e-7) for a, b in zip(rep_actions, actions)
         ):
             errors.append("replayed actions do not match recorded actions")
@@ -593,12 +706,14 @@ def verify_episode(episode: dict, task: AgentTask, env=None) -> dict:
         else:
             expect = (
                 ended
-                if ended not in SIM_ENDINGS + ("claimed", "gave up", "out of tool calls")
+                if ended not in SIM_ENDINGS + ("claimed", "gave up", "out of tool calls",
+                                                "parked", "wire only", "unsafe", "bore stop")
                 else "(not that)"
             )
-        replayed = {k: rep_out[k] for k in JUDGED if k != "ended_by"}
+        replayed = {k: v for k, v in rep_out.items() if k != "ended_by"}
         for key, value in replayed.items():
-            if o.get(key) != value:
+            if (key not in o or o[key] != value
+                    or (task.pair_route and type(o[key]) is not type(value))):
                 errors.append(f"{key}: recorded {o.get(key)!r}, replayed {value!r}")
         if ended != expect:
             errors.append(f"ended_by: recorded {ended!r}, replayed {expect!r}")

@@ -4,15 +4,15 @@ Lumen can be driven by an agent the way an interventionalist drives a wire: by t
 
 ## What the agent sees and does
 
-Each observation is a fluoroscopy frame plus a short readout. The frame shows the wire as a thin black line on a contrast road-map of the patient's arteries, with a white ring around the target. It is rendered from the case's own vessel lumen with the C-arm convention Lumen's viewer uses: LAO positive, cranial positive, patient right on the left of an AP image. The readout gives procedure time used, how far the wire has been fed in and turned at the hub, and how hard it presses on the vessel wall, which is what an operator feels in the hand. The agent never sees the route, the distance left or the simulator's state.
+Each observation is a fluoroscopy frame plus a short readout. The frame shows the wire as a thin black line on a contrast road-map of the patient's arteries, with a white ring around the target. It is rendered from the case's own vessel lumen with the C-arm convention Lumen's viewer uses: LAO positive, cranial positive, patient right on the left of an AP image. The readout gives procedure time used, how far the wire has been fed in and turned at the hub, and the simulated force on the vessel wall. The agent never sees the route, the distance left or the simulator's state.
 
 | Tool | What it does |
 |---|---|
-| `move(advance_mm, rotate_deg)` | Push or pull the wire (up to 20 mm a call) and turn it at the hub (up to 180°), together. Spread over simulator steps of at most 2 mm each. |
+| `move(advance_mm, rotate_deg, device="wire")` | Push or pull one device (up to 20 mm a call) and turn it at the hub (up to 180°), together. Spread over simulator steps of at most 2 mm each. |
 | `set_view(lao_deg, cra_deg, field_mm)` | Swing the C-arm or zoom. Costs no procedure time. |
 | `finish(reached)` | End the attempt with the agent's own verdict. |
 
-An attempt ends when the tip reaches the target, when the agent calls `finish`, or when procedure time (400 steps) or tool calls (60) run out. A `finish(reached=true)` with the tip elsewhere is recorded as a false claim.
+A ranked attempt ends when the tip reaches the target, when the agent calls `finish`, or when procedure time (400 steps) or tool calls (60) run out. A `finish(reached=true)` with the tip elsewhere is recorded as a false claim.
 
 ## Plugging in
 
@@ -38,7 +38,7 @@ The run is zero-shot: the model gets the briefing, the tools and the frames, and
 
 ## The suite
 
-`lumen agent tasks` lists twelve tasks on the real anatomy that ships with Lumen, in four tiers:
+`lumen agent tasks` lists twelve ranked wire tasks on the real anatomy that ships with Lumen, in four tiers:
 
 | Tier | Tasks | What it means |
 |---|---|---|
@@ -50,6 +50,47 @@ The run is zero-shot: the model gets the briefing, the tools and the frames, and
 Every task's vessel is at least as wide as the wire all the way to the target (`TreeNavEnv.narrowest_lumen`), so every task can be reached without going through the wall. Scans can lose a small artery's signal and draw it narrower than any wire; routes like that are left out.
 
 The scripted reference (`lumen agent run --model scripted`) reads the route from the simulator, which no agent sees, so it is a reference line rather than a competitor.
+
+## Two devices (unranked)
+
+`move` still drives the wire by default. On a paired task, send
+`{"device": "catheter", "advance_mm": 1}` to advance the catheter over it.
+The thin black line is the wire. The wider shaft with a dark tip band is the
+catheter. Each tool reply reports how far each hub has moved and turned,
+and the peak force each device exerted on the vessel wall in the last step.
+
+| Task | Goal |
+|---|---|
+| `pair-neck` | Park the 5F guide and wire in the brachiocephalic trunk on the neck CTA. |
+| `pair-left-m1` | From the left internal carotid, park the SL-10 and microwire in the first segment of the left middle cerebral artery. |
+| `pair-arch` | On the generated arch, bring the straight catheter into the left subclavian artery before the wire reaches the ring at the far end. |
+
+Keep the wire ahead. To park, advance the catheter until both tips are
+past the ring in the target branch. On the very next step, call `move`
+with `{}` to hold both hands still. Both tips must stay in the branch,
+and the hold must finish before time expires.
+`finish` reports your verdict. It cannot replace the hold.
+
+Run all three locally without a model:
+
+```sh
+lumen agent run --model scripted --tasks pair-neck pair-arch pair-left-m1 --out runs/pairs
+lumen agent verify runs/pairs/*.json
+```
+
+These tasks allow 400 steps and 120 tool calls each. Pick a task by name
+in `start_task` over MCP or use `suite.task("pair-neck")` in Python. Use
+`Session.call` for tools or `Session.act` for raw controls (wire feed and
+turn, then catheter feed and turn). Do not mix them in one paired run.
+Default runs and the leaderboard still cover the twelve wire tasks only.
+
+Replay checks both devices. A safe result requires completing the task
+without either device exceeding the simulator's 0.3 mm wall overlap limit.
+A bore stop ends the attempt even if neither device touches the vessel wall.
+Progress tracks the best fraction both devices have covered toward their
+own goals at the same step. A completed task scores 1. The record includes
+both peak wall forces and the largest positive mean drag inside the catheter
+on a wire push, in newtons. That drag is not the total force at the hub.
 
 ## Scores and verification
 

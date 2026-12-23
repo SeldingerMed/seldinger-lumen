@@ -44,11 +44,22 @@ SUITE = (
 TIERS = ("easy", "medium", "hard", "open")
 
 
+# Practice tasks only. Keep default runs, tier counts and leaderboard denominators fixed.
+PAIRED = (
+    AgentTask("pair-neck", "head-neck-cta", "brachiocephalic trunk", "unranked",
+              max_calls=120, pair_route="neck"),
+    AgentTask("pair-arch", "arch", "left subclavian artery", "unranked",
+              max_calls=120, pair_route="arch"),
+    AgentTask("pair-left-m1", "head-cta-aneurysm", "left M1", "unranked",
+              max_calls=120, pair_route="left-m1"),
+)
+
+
 def task(name: str) -> AgentTask:
-    for t in SUITE:
+    for t in SUITE + PAIRED:
         if t.name == name:
             return t
-    raise ValueError(f"no task called {name!r}; tasks are {[t.name for t in SUITE]}")
+    raise ValueError(f"no task called {name!r}; tasks are {[t.name for t in SUITE + PAIRED]}")
 
 
 def episode_stress_label(episode: dict) -> str:
@@ -61,12 +72,18 @@ def episode_stress_label(episode: dict) -> str:
 
 
 def run_scripted(t: AgentTask, env=None, *, stress=None, seed: int | None = None) -> dict:
-    """The scripted reference operator (``lumen.viewer.record.FollowPolicy``) on one task. It
-    reads the route from the simulator, so it is privileged; its score is a reference line."""
+    """Run the wire follower or paired operator with privileged simulator state."""
     from lumen.viewer.record import FollowPolicy
 
     session = Session(t, agent="scripted reference (privileged)", env=env, seed=seed,
                       stress=stress)
+    if session.access:
+        from lumen.experiments.paired_routes import Operator
+
+        policy = Operator(session.env, session.access.technique)
+        while not session.act(policy(session.info)):
+            policy.hold = session.access.pending
+        return session.close().to_dict()
     policy = FollowPolicy()
     policy.reset()
     while not session.act(policy(session.info)):
@@ -87,6 +104,8 @@ def score(episodes: list[dict], *, by_stress: bool = False) -> list[dict]:
         except (KeyError, TypeError, ValueError, AttributeError):
             continue
         reached, safe, progress, claimed, false_claim, calls, cost, peak_n, agent, task_name = vals
+        if any(t.name == task_name for t in PAIRED):
+            continue
         stress_name = episode_stress_label(ep) if by_stress else None
         key = (agent, stress_name) if by_stress else agent
         default_row = {"agent": agent, "attempts": 0, "reached": 0, "safe": 0,
@@ -180,5 +199,5 @@ def verify(ep: dict, env=None) -> dict:
     return verify_episode(ep, task(ep["task"]), env=env)
 
 
-__all__ = ["SUITE", "TIERS", "board", "episode_stress_label", "load_episodes", "run_scripted",
+__all__ = ["PAIRED", "SUITE", "TIERS", "board", "episode_stress_label", "load_episodes", "run_scripted",
            "score", "task", "verify"]

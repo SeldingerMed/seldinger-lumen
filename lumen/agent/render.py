@@ -322,6 +322,8 @@ def frame(
     target=None,
     *,
     wire_radius_mm=0.2,
+    catheter_nodes=None,
+    catheter_radius_mm=None,
     seed: int | None = None,
     stress: str | DSAStressParams | dict | None = None,
     frame_index: int | None = None,
@@ -343,6 +345,24 @@ def frame(
         eff_seed = eff_seed * 1_000_003 + effective_frame_index(frame_index, st)
 
     img = base.copy()
+    if catheter_nodes is not None:
+        if catheter_radius_mm is None:
+            raise ValueError("a catheter requires its outer radius")
+        # Display window for paired views only. Overlapping contrast-filled
+        # vessels can project almost black on the neck and head scans. Reserve
+        # the dark end for both devices before adding detector stress and noise.
+        floor = .40
+        below = img < BACKGROUND
+        img[below] = floor + (BACKGROUND - floor) * np.sqrt(
+            np.clip(img[below] / BACKGROUND, 0., 1.))
+        # Display parameters: a lighter shaft around the wire and a dark distal band.
+        cath = np.asarray(catheter_nodes, float).reshape(-1, 3)
+        pixels = 2.0 * eff_view.size / eff_view.field_mm
+        width = max(4., pixels * catheter_radius_mm, pixels * wire_radius_mm + 2.)
+        mag = eff_view.magnification(cath) if eff_view.sdd_mm is not None else np.ones(len(cath))
+        projected = eff_view.project(cath)
+        _stroke(img, projected, width * mag, .26)
+        _stroke(img, projected[-2:], (width + 2.) * mag[-2:], .05)
     pts = np.asarray(wire_nodes, float).reshape(-1, 3)
     uv = eff_view.project(pts)
     base_width = 2.0 * wire_radius_mm * eff_view.size / eff_view.field_mm

@@ -1,6 +1,6 @@
 """Run a model zero-shot on the agent suite through any OpenAI-compatible chat API.
 
-The model gets the briefing, the tools (``lumen.agent.session.TOOLS``) and a fluoroscopy frame,
+The model gets the briefing, the tools (``task.tools``) and a fluoroscopy frame,
 and drives the wire by calling tools; nothing is fine-tuned or shown in advance. After every call
 it receives the readout as the tool result and the new frame as an image. Only the latest
 ``keep_images`` frames stay in the conversation, so the context does not grow without bound.
@@ -23,10 +23,10 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 
-from lumen.agent.session import BRIEFING, TOOLS, AgentTask, Session, save_episode
+from lumen.agent.session import AgentTask, Session, save_episode
 
 OPENROUTER = "https://openrouter.ai/api/v1"
-INSTRUCTIONS = BRIEFING + (
+INSTRUCTIONS = (
     " Act only through the tools. Each reply should call a tool; think briefly first if you "
     "need to. There is no one to ask.")
 
@@ -112,11 +112,11 @@ def run_model(task: AgentTask, model: str, post, *, budget_usd: float,
     off for endpoints that reject unknown fields."""
     session = Session(task, agent=model, env=env, seed=seed, stress=stress)
     first = session.start(briefing=False)            # the briefing is the system message
-    messages = [{"role": "system", "content": INSTRUCTIONS},
+    messages = [{"role": "system", "content": task.briefing + INSTRUCTIONS},
                 {"role": "user", "content": [{"type": "text", "text": first["text"]},
                                              _image_part(first["image_png"])]}]
     tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
-                                               "parameters": t["parameters"]}} for t in TOOLS]
+                                               "parameters": t["parameters"]}} for t in task.tools]
     usage = {"model": model, "budget_usd": budget_usd, "cost_usd": 0.0, "prompt_tokens": 0,
              "completion_tokens": 0, "model_turns": 0}
     idle = 0
@@ -218,4 +218,3 @@ def run_suite(tasks, model: str, post, *, budget_usd: float, out_dir=None, **kw)
         if out_dir is not None:
             save_episode(ep, out_dir)
     return episodes
-
