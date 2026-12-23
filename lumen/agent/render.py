@@ -348,6 +348,13 @@ def frame(
     if catheter_nodes is not None:
         if catheter_radius_mm is None:
             raise ValueError("a catheter requires its outer radius")
+        # Display window for paired views only. Overlapping contrast-filled
+        # vessels can project almost black on the neck and head scans. Reserve
+        # the dark end for both devices before adding detector stress and noise.
+        floor = .40
+        below = img < BACKGROUND
+        img[below] = floor + (BACKGROUND - floor) * np.sqrt(
+            np.clip(img[below] / BACKGROUND, 0., 1.))
         # Display parameters: a lighter shaft around the wire and a dark distal band.
         cath = np.asarray(catheter_nodes, float).reshape(-1, 3)
         pixels = 2.0 * eff_view.size / eff_view.field_mm

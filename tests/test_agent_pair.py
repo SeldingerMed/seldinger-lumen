@@ -226,3 +226,28 @@ def test_ranked_model_tools_keep_the_original_wire_instructions():
     assert "device" not in move["parameters"]["properties"]
     assert "shaped tip" in move["description"]
     assert "wire tip is in the ringed target" in finish["description"]
+
+
+@pytest.mark.parametrize("task", suite.PAIRED, ids=lambda t: t.name)
+def test_both_tips_visible_against_dense_contrast(solver, task):
+    import numpy as np
+
+    from lumen.agent import Session, render
+
+    s = Session(task)
+    sim = s.env.sim
+    wire, cath = sim.body_positions(), sim.catheter_positions()
+    view = s.view
+    base = render.roadmap(s.env.asset, view)
+    assert s.env._pair is not None
+    pair: dict = dict(catheter_nodes=cath, catheter_radius_mm=s.env._pair.profile.outer_radius_mm,
+                      wire_radius_mm=s.env.device_radius_mm, seed=0)
+    both = render.frame(base, view, wire, s._target, **pair)
+    # Compare on the same display scale. Move the other layer out of view,
+    # since a changed pixel anywhere on a shaft need not reveal its tip.
+    for tip, other in [(wire[-1], render.frame(base, view, [], s._target, **pair)),
+                       (cath[-1], render.frame(base, view, wire, s._target,
+                                               **{**pair, "catheter_nodes": cath + 500}))]:
+        col, row = np.rint(view.project(tip)[0]).astype(int)
+        region = np.s_[row - 4:row + 5, col - 4:col + 5]
+        assert np.count_nonzero(other[region].astype(int) - both[region] > 30) >= 3
