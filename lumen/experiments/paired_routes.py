@@ -15,6 +15,7 @@ ROUTES = {
     "neck": ("head-neck-cta", "brachiocephalic trunk", "chaperon-5f", "alternate"),
     "aorta": ("aorta-cta", "brachiocephalic trunk", "chaperon-5f", "alternate"),
     "m1": ("head-cta-aneurysm", "j2", "sl-10", "alternate"),
+    "left-m1": ("head-cta-aneurysm", "j8", "sl-10", "probe"),
     "arch": ("arch", "subclavian_out", "straight", "close"),
 }
 
@@ -77,7 +78,15 @@ def _run(env, route, technique):
     report = dict(route=route, technique=technique, catheter=catheter, start=env.start_node,
                   minimum_radius_mm=minimum, minimum_at_mm=station, length_mm=env.L,
                   status="budget", peak_advance_n=0.)
-    guide = catheter == "chaperon-5f"
+    park = catheter == "chaperon-5f" or route == "left-m1"
+    if route == "left-m1":
+        wire, cath = env.sim.body_positions()[-1], env.sim.catheter_positions()[-1]
+        report.update(start_wire_mm=env._route_s(wire), start_catheter_mm=env._pair.tip,
+                      branch_mm=env._branch_mm[-1], start_wire_edge=env.tree.project(wire).edge_id,
+                      start_catheter_edge=env.tree.project(cath).edge_id)
+        if not (report["start_wire_mm"] is not None and report["start_catheter_mm"]
+                < report["start_wire_mm"] < report["branch_mm"]):
+            raise ValueError("left M1 needs both tips proximal to the branch at reset")
     final = env.tree.edges[env.route[-1]]
     best, last = -np.inf, 0
 
@@ -88,6 +97,9 @@ def _run(env, route, technique):
             for label, key in (("overlap_mm", "max_pen"), ("wall_n", "wall_force_n")):
                 metric = name + "_" + label
                 report[metric] = max(report.get(metric, 0.), rod[key])
+        for key in ("bore_offset_mm", "trial_offset_mm"):
+            report[key] = max(report.get(key, 0.), info["wire"][key])
+        report["clearance_mm"] = env.sim.solver.bore_clearance
         if action[0] > 0:
             report["peak_advance_n"] = max(report["peak_advance_n"], info["wire"]["advance_force_n"])
         if info.get("diverged"):
@@ -111,8 +123,8 @@ def _run(env, route, technique):
             report["status"] = "parked" if entered else "lost branch"
         elif info["success"]:
             # Wire success terminates TreeNavEnv. No post-terminal hold is legal.
-            report["status"] = "reached" if entered and not guide else "wire only"
-        elif guide and entered and action[2] > 0:
+            report["status"] = "reached" if entered and not park else "wire only"
+        elif park and entered and action[2] > 0:
             operator.hold = True
             return False
         else:
@@ -150,7 +162,8 @@ def attempt(route, technique=None):
     if route == "arch":
         env = TreeNavEnv(resolve(anatomy).asset, target_node=target, guide_radius_mm=4.5, **options)
     else:
-        env = cases.make_env(anatomy, target, start_node="inlet", guide_radius_mm=None, **options)
+        start = "j7" if route == "left-m1" else "inlet"
+        env = cases.make_env(anatomy, target, start_node=start, guide_radius_mm=None, **options)
     return _run(env, route, technique)
 
 

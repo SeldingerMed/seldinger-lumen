@@ -41,7 +41,8 @@ def test_narrow_vessel_stops_before_first_action():
 
 
 @pytest.mark.parametrize("route,edge,status", [("arch", "left_subclavian", "reached"),
-                                               ("neck", "e37", "parked")])
+                                               ("neck", "e37", "parked"),
+                                               ("left-m1", "e23", "parked")])
 def test_pair_enters_branch(route, edge, status, tmp_path):
     pytest.importorskip("warp")
     pytest.importorskip("newton")
@@ -56,6 +57,14 @@ def test_pair_enters_branch(route, edge, status, tmp_path):
     assert not replay["outcome"].get("diverged")
     assert not any(f["unsafe"] for f in replay["frames"])
     assert report["peak_advance_n"] > 0
+    assert 0 < report["bore_offset_mm"] <= report["clearance_mm"]
+    if route == "left-m1":
+        assert report["clearance_mm"] == pytest.approx(.032)
+        assert report["start"] == "j7"
+        assert report["start_wire_mm"] < report["branch_mm"]
+        assert report["start_catheter_mm"] < report["start_wire_mm"]
+        assert report["branch_mm"] + 4 < report["catheter_mm"] < report["wire_mm"]
+        assert replay["frames"][-1]["dt_s"] == pytest.approx(.05)
     for rod in ("wire", "catheter"):
         assert report[rod + "_overlap_mm"] == 0.
         assert round(report[rod + "_wall_n"], 5) == max(

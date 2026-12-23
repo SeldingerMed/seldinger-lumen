@@ -381,3 +381,18 @@ def test_no_double_load_at_rim(ids):
                 assert f.numpy()[ids[1], 0] == pytest.approx(-20. / 3., abs=.001)
             else:
                 assert f.numpy()[ids[3], 0] == pytest.approx(20., abs=.001)
+
+def test_tight_pair_survives_first_two_cycles():
+    pytest.importorskip("warp")
+    pytest.importorskip("newton")
+    from lumen import cases
+
+    env = cases.make_env("head-cta-aneurysm", "j2", start_node="inlet", guide_radius_mm=None,
+                         device="cpu", catheter="sl-10", wire="micro", device_radius_mm=.178,
+                         tip_deg=0., wire_nodes=16, terminate_on_unsafe=True)
+    assert env.sim.solver.bore_clearance == pytest.approx(.032)
+    for action in [[1, 0, 0, 0], [0, 0, 1, 0]] * 2:
+        info = env.step(action)[-1]
+        assert not info.get("bore_conflict") and not info["unsafe"]
+        assert env._pair._span(env.sim) >= 2.
+    assert 0 < info["wire"]["bore_offset_mm"] <= env.sim.solver.bore_clearance
