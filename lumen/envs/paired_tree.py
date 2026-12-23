@@ -278,6 +278,7 @@ class PairedDrive:
         sim.solver.set_actuation_rail(sim.body_positions())
         sim.solver.set_actuation_rail(sim.catheter_positions(), catheter=True)
         self.feeds = [0., 0.]
+        self.fed_mm = np.zeros(2)  # signed hub travel after feed and grip stops
         self.cath_turn = 0.
         path = list(env._base_path)
         if is_open_entry(env.tree, env.start_node):
@@ -508,6 +509,7 @@ class PairedDrive:
                 return self._failed(env, peaks, loads, totals)
             totals["drag"] += drag
             totals["samples"] += 1
+            self.fed_mm += moves
             env._hub_turn += twists[0]
             self.cath_turn += twists[1]
             for i, ids in enumerate(self.ids):
@@ -546,6 +548,7 @@ class PairedDrive:
     def _metrics(self, env, info, peaks, loads, totals):
         for i, name in enumerate(("wire", "catheter")):
             info[name] = dict(max_pen=float(peaks[i]), wall_force_n=device_force_n(float(loads[i])),
+                              fed_mm=float(self.fed_mm[i]),
                               hub_turn=float(self.cath_turn if i else env._hub_turn),
                               tip_mm=float(self.tip if i else env._tip_s))
         # Equal-duration solves. A stopped action can end before its first solve.

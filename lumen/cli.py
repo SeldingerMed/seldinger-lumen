@@ -125,8 +125,12 @@ def agent_main(argv=None, prog=None) -> None:
     args = parser.parse_args(argv)
 
     if args.action == "tasks":
+        print("Ranked wire tasks")
         for t in suite.SUITE:
             print(f"{t.name:22s} {t.tier:7s} {t.target} ({t.case})")
+        print("\nTwo devices (unranked)")
+        for t in suite.PAIRED:
+            print(f"{t.name:22s} {t.target} ({t.case})")
     elif args.action == "run":
         from lumen.agent.session import Session, save_episode
 
@@ -208,6 +212,8 @@ def agent_main(argv=None, prog=None) -> None:
             )
         except ValueError as exc:
             parser.error(str(exc))
+        if any(t.pair_route for t in tasks):
+            parser.error("stress-eval uses ranked wire tasks only")
         agent = FluoroTipAgent()
         report = run_visual_stress_suite(
             tasks,

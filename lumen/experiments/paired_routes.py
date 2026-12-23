@@ -74,19 +74,18 @@ class Operator:
         return [stroke, 0., 0., 0.] if wire else [0., 0., stroke, 0.]
 
 
-def _run(env, route, technique):
+def start_access(env, route, technique):
+    """Check fit and the starting branch before either hand moves."""
     minimum, station = env.narrowest_lumen()
     outer = env._pair.profile.outer_radius_mm
     if not (np.isfinite(minimum) and minimum >= outer):
         raise ValueError(f"lumen radius {minimum:g} mm at {station:g} mm cannot fit "
                          f"catheter radius {outer:g} mm")
 
-    anatomy, target, catheter, _ = ROUTES[route]
-    operator = Operator(env, technique)
+    catheter = ROUTES[route][2]
     report = dict(route=route, technique=technique, catheter=catheter, start=env.start_node,
                   minimum_radius_mm=minimum, minimum_at_mm=station, length_mm=env.L,
                   status="budget", peak_advance_n=0.)
-    park = catheter == "chaperon-5f" or route == "left-m1"
     if route == "left-m1":
         wire, cath = env.sim.body_positions()[-1], env.sim.catheter_positions()[-1]
         report.update(start_wire_mm=env._route_s(wire), start_catheter_mm=env._pair.tip,
@@ -97,34 +96,50 @@ def _run(env, route, technique):
                 and report["start_wire_mm"] is not None
                 and report["start_catheter_mm"] < report["start_wire_mm"] < report["branch_mm"]):
             raise ValueError("left M1 needs both tips in the left ICA at reset; use follow")
+    return report
+
+
+def observe_access(env, action, info, report):
+    """Update the running peaks and test both tips against the final branch."""
     final = env.tree.edges[env.route[-1]]
+    for name in ("wire", "catheter"):
+        rod = info[name]
+        for label, key in (("overlap_mm", "max_pen"), ("wall_n", "wall_force_n")):
+            metric = name + "_" + label
+            report[metric] = max(report.get(metric, 0.), rod[key])
+    for key in ("bore_offset_mm", "trial_offset_mm"):
+        report[key] = max(report.get(key, 0.), info["wire"][key])
+    report["clearance_mm"] = env.sim.solver.bore_clearance
+    if action[0] > 0:
+        report["peak_advance_n"] = max(report["peak_advance_n"], info["wire"]["advance_force_n"])
+    if info.get("diverged"):
+        return False
+    entered = not info["off_route"] and lead_mm(env.sim) > 0
+    for name, tip in (("wire", env.sim.body_positions()[-1]),
+                      ("catheter", env.sim.catheter_positions()[-1])):
+        rod = info[name]
+        live = env.tree.project(tip)
+        report[name + "_edge"] = live.edge_id
+        report[name + "_mm"] = rod["tip_mm"]
+        # A tracked place may be stale, or two branches may share a mouth.
+        depth = live.s if final.node_b == env.target_node else final.frame.length - live.s
+        entered = (entered and live.edge_id == final.id and depth > env.tree.blend_len
+                   and rod["tip_mm"] > env._branch_mm[-1] + env.tree.blend_len)
+    return entered
+
+
+def _run(env, route, technique):
+    report = start_access(env, route, technique)
+    anatomy, target, catheter, _ = ROUTES[route]
+    operator = Operator(env, technique)
+    park = catheter == "chaperon-5f" or route == "left-m1"
     best, last = -np.inf, 0
 
     def observe(action, info):
         nonlocal best, last
-        for name in ("wire", "catheter"):
-            rod = info[name]
-            for label, key in (("overlap_mm", "max_pen"), ("wall_n", "wall_force_n")):
-                metric = name + "_" + label
-                report[metric] = max(report.get(metric, 0.), rod[key])
-        for key in ("bore_offset_mm", "trial_offset_mm"):
-            report[key] = max(report.get(key, 0.), info["wire"][key])
-        report["clearance_mm"] = env.sim.solver.bore_clearance
-        if action[0] > 0:
-            report["peak_advance_n"] = max(report["peak_advance_n"], info["wire"]["advance_force_n"])
+        entered = observe_access(env, action, info, report)
         if info.get("diverged"):
             return True
-        entered = not info["off_route"] and lead_mm(env.sim) > 0
-        for name, tip in (("wire", env.sim.body_positions()[-1]),
-                          ("catheter", env.sim.catheter_positions()[-1])):
-            rod = info[name]
-            live = env.tree.project(tip)
-            report[name + "_edge"] = live.edge_id
-            report[name + "_mm"] = rod["tip_mm"]
-            # A tracked place may be stale, or two branches may share a mouth.
-            depth = live.s if final.node_b == env.target_node else final.frame.length - live.s
-            entered = (entered and live.edge_id == final.id and depth > env.tree.blend_len
-                       and rod["tip_mm"] > env._branch_mm[-1] + env.tree.blend_len)
         if info.get("bore_conflict"):
             report["status"] = "bore stop"
         elif info["unsafe"]:
@@ -157,8 +172,8 @@ def _run(env, route, technique):
     return replay
 
 
-def attempt(route, technique=None):
-    """Run a fixed route. No auto-parking of a virtual guide on either CTA."""
+def make_env(route, technique=None, *, max_steps=None):
+    """Build a fixed route. No auto-parking of a virtual guide on either CTA."""
     from lumen import cases
     from lumen.envs.tree_nav import TreeNavEnv
     from lumen.viewer.scene import resolve
@@ -169,12 +184,19 @@ def attempt(route, technique=None):
     options = dict(device="cpu", tip_deg=0., terminate_on_unsafe=True, catheter=catheter,
                    wire="micro" if micro else "0.035", device_radius_mm=.178 if micro else None,
                    wire_nodes=TECHNIQUES[technique].nodes, max_steps=2000 if route == "aorta" else 400)
+    if max_steps is not None:
+        options["max_steps"] = max_steps
     if route == "arch":
         env = TreeNavEnv(resolve(anatomy).asset, target_node=target, guide_radius_mm=4.5, **options)
     else:
         start = "j9" if route == "left-m1" else "inlet"
         env = cases.make_env(anatomy, target, start_node=start, guide_radius_mm=None, **options)
-    return _run(env, route, technique)
+    return env
+
+
+def attempt(route, technique=None):
+    technique = technique or ROUTES[route][3]
+    return _run(make_env(route, technique), route, technique)
 
 
 def main():

@@ -430,3 +430,17 @@ clear this right-sided endpoint test.
 - `probe` passed step 3 and stopped on step 8, 90 ms into the second
   catheter stroke of the cycle. The final frame shows a 3.65 mm bend
   and 2.27 mm of lead. The bore check rejected a 0.045184 mm offset.
+
+## A1 complete
+
+You can advance, withdraw and turn the wire and catheter separately,
+watch both in 3D and on the simulated C-arm, and replay the run with
+wall forces for each device and drag on the wire. `lumen wires` shows
+the guide and microcatheter presets beside the wires.
+
+The [agent tools](../AGENT.md) let you try the neck and left M1 parks
+and the left subclavian reach on the generated arch. All three are
+unranked. Two approaches remain open: the 5F guide stops before the
+first junction from the left iliac artery, and the wire has not reached
+the right M1 endpoint with the SL-10. The left M1 park starts closer
+and tests a different branch.

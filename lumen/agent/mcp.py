@@ -19,7 +19,7 @@ import json
 import sys
 
 from lumen.agent.session import TOOLS, Session, save_episode
-from lumen.agent.suite import SUITE, task
+from lumen.agent.suite import PAIRED, SUITE, task
 from lumen.sensors.dsa_stress import DSA_STRESS_PRESETS, resolve_stress
 
 PROTOCOL_VERSION = "2025-06-18"
@@ -32,7 +32,7 @@ _CONTROL = [
      "description": "Start an attempt at a task (ending any attempt in progress). Returns the "
                     "briefing, the readout and the first fluoroscopy frame.",
      "inputSchema": {"type": "object", "properties": {
-         "task": {"type": "string", "enum": [t.name for t in SUITE]},
+         "task": {"type": "string", "enum": [t.name for t in SUITE + PAIRED]},
          "stress": {"type": "string", "enum": sorted(DSA_STRESS_PRESETS)}},
          "required": ["task"]}},
 ]
@@ -83,7 +83,7 @@ class Server:
 
     def call_tool(self, name: str, args: dict) -> dict:
         if name == "list_tasks":
-            text = "\n".join(f"{t.name}: {t.target} in {t.case} ({t.tier})" for t in SUITE)
+            text = "\n".join(f"{t.name}: {t.target} in {t.case} ({t.tier})" for t in SUITE + PAIRED)
             return {"content": self._content(text, None), "isError": False}
         if name == "start_task":
             try:
