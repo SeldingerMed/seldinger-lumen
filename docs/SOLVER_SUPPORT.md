@@ -34,7 +34,7 @@ Legend: ✅ supported, ⚠️ supported with stated limits, 🚧 intentionally b
 
 ### Coaxial batching (#53)
 
-The coupled solver and the paired navigation check use the same [curved bore](plans/catheter-and-wire.md#curved-bore) for the shaft and both openings. The solver applies soft contact in each assembly. Only paired navigation checks the full span after each substep and stops on an unresolved fit. A raw solver step does not certify containment.
+The coupled solver and the paired navigation check use the same [curved bore](plans/catheter-and-wire.md#curved-bore) for the shaft and both openings. The solver applies soft contact in each assembly. Only paired navigation checks the full span after each substep. It projects small contact errors on both rods, checks the stored positions again and stops on an unresolved fit. A raw solver step does not certify containment.
 
 Batched coaxial guidewire + catheter assemblies now allocate one guidewire rod, one catheter rod, one guidewire base, and one catheter base per env. Bodies are created as contiguous per-env assemblies so tube/tree wall contact can map body ids to the correct env wall block, while the coaxial coupling kernel restricts each guidewire to its own env's catheter centerline. Closure evidence: a two-env coaxial construction/step test drives independent guidewire and catheter base arrays and preserves the existing single-env coaxial coverage.
 

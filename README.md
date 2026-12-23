@@ -174,8 +174,8 @@ drag during the step. It turns negative when the moving catheter pulls the wire 
 The graph tracks the wire’s wall force. Paired runs save both paths in `lumen-replay/1`.
 One-wire runs still use `lumen-replay/0`.
 
-To replay the guide parked in the brachiocephalic trunk or the wire reaching the
-left subclavian target, see [scripted access with both devices](docs/plans/catheter-and-wire.md#scripted-access-with-both-devices).
+To replay the 5F guide parked in the brachiocephalic trunk, the SL-10 parked in
+left M1 or the wire reaching the left subclavian target, see [scripted access with both devices](docs/plans/catheter-and-wire.md#scripted-access-with-both-devices).
 
 
 ## Python API

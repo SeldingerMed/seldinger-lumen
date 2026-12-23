@@ -82,7 +82,8 @@ def test_pair_enters_branch(route, edge, status, tmp_path):
         assert report["start_wire_edge"] == report["start_catheter_edge"] == "e20"
         assert report["trial_offset_mm"] > report["clearance_mm"]
         assert report["technique"] == "follow"
-        assert replay["frames"][-2]["action"] == [0., 0., .5, 0.]
+        # Five short strokes, then resume the alternating schedule.
+        assert [f["action"][2] for f in replay["frames"][-7:-1]] == [.5] * 5 + [1.]
         assert report["start_wire_mm"] < report["branch_mm"]
         assert report["start_catheter_mm"] < report["start_wire_mm"]
         assert report["branch_mm"] + report["blend_mm"] < report["catheter_mm"] < report["wire_mm"]
