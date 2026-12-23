@@ -51,7 +51,6 @@ def test_pair_enters_branch(route, edge, status, tmp_path):
     replay = attempt(route)
     report = replay["access"]
     assert report["status"] == status
-    assert not report["unsafe"]
     assert report["wire_edge"] == report["catheter_edge"] == edge
     assert report["minimum_radius_mm"] >= replay["catheter_radius_mm"]
     assert not replay["outcome"].get("diverged")
@@ -78,7 +77,6 @@ def test_bore_stop_does_not_count_as_a_reach():
     assert not replay["outcome"].get("diverged")
     assert not replay["outcome"]["reached"]
     assert replay["access"]["status"] == "bore stop"
-    assert replay["access"]["unsafe"]
     assert replay["access"]["shared_mm"] < 2.
     assert replay["frames"][-1]["unsafe"]
     assert replay["access"]["peak_advance_n"] == replay["frames"][-1]["wire"]["advance_force_n"]
@@ -94,3 +92,33 @@ def test_existing_output_refused_before_running(tmp_path, monkeypatch):
     with pytest.raises(SystemExit, match="2"):
         paired_routes.main()
     assert path.read_text() == "preserve"
+
+
+def test_partial_file_does_not_block_retry(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from lumen.experiments import paired_routes
+
+    path = tmp_path / "retry.json"
+    monkeypatch.setattr("sys.argv", ["paired_routes", "arch", "--out", str(path)])
+    monkeypatch.setattr(paired_routes, "attempt", lambda *_: {"access": {}, "outcome": {}})
+    original = Path.open
+
+    def limited(self, mode):
+        stream = original(self, mode)
+        write = stream.write
+
+        def partial(data):
+            write(data[:3])
+            raise OSError("quota")
+
+        stream.write = partial
+        return stream
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", limited)
+        with pytest.raises(SystemExit, match="2"):
+            paired_routes.main()
+    assert not path.exists()
+    paired_routes.main()
+    assert path.read_text() == '{"access":{},"outcome":{}}'

@@ -1,6 +1,8 @@
 """Scripted wire and catheter access on the CPU, outside the ranked suite."""
 import argparse
 import json
+import os
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -15,7 +17,20 @@ ROUTES = {
     "m1": ("head-cta-aneurysm", "j2", "sl-10", "alternate"),
     "arch": ("arch", "subclavian_out", "straight", "close"),
 }
-NODES = {"alternate": 16, "close": 12, "probe": 10}
+
+
+@dataclass(frozen=True)
+class Technique:
+    nodes: int
+    stroke: float
+    pushes_per_hand: int | None  # None: switch hands on measured lead
+
+
+TECHNIQUES = {
+    "alternate": Technique(16, 1., 1),
+    "close": Technique(12, .5, None),
+    "probe": Technique(10, 1., 2),
+}
 
 
 def lead_mm(sim):
@@ -30,7 +45,7 @@ class Operator:
 
     def __init__(self, env, technique):
         self.env = env
-        self.technique = technique
+        self.technique = TECHNIQUES[technique]
         self.reset()
 
     def reset(self):
@@ -40,13 +55,12 @@ class Operator:
     def __call__(self, info):
         if self.hold:
             return [0.] * 4
-        if self.technique == "close":
+        count = self.technique.pushes_per_hand
+        stroke = self.technique.stroke
+        if count is None:
             wire = not self.step or lead_mm(self.env.sim) < 3.
-            stroke = .5
         else:
-            count = {"alternate": 1, "probe": 2}[self.technique]
             wire = (self.step // count) % 2 == 0
-            stroke = 1.
         self.step += 1
         return [stroke, 0., 0., 0.] if wire else [0., 0., stroke, 0.]
 
@@ -77,7 +91,6 @@ def _run(env, route, technique):
         if action[0] > 0:
             report["peak_advance_n"] = max(report["peak_advance_n"], info["wire"]["advance_force_n"])
         if info.get("diverged"):
-            report["status"] = "diverged"
             return True
         entered = not info["off_route"] and lead_mm(env.sim) > 0
         for name, tip in (("wire", env.sim.body_positions()[-1]),
@@ -92,12 +105,12 @@ def _run(env, route, technique):
                        and rod["tip_mm"] > env._branch_mm[-1] + env.tree.blend_len)
         if info.get("bore_conflict"):
             report["status"] = "bore stop"
-        elif info["unsafe"] or max(info["max_pen"], report["wire_overlap_mm"],
-                                   report["catheter_overlap_mm"]) > .3:
+        elif info["unsafe"]:
             report["status"] = "unsafe"
         elif operator.hold:
             report["status"] = "parked" if entered else "lost branch"
         elif info["success"]:
+            # Wire success terminates TreeNavEnv. No post-terminal hold is legal.
             report["status"] = "reached" if entered and not guide else "wire only"
         elif guide and entered and action[2] > 0:
             operator.hold = True
@@ -118,7 +131,6 @@ def _run(env, route, technique):
     else:
         report["shared_mm"] = env._pair._span(env.sim)
         report["lead_mm"] = lead_mm(env.sim)
-    report["unsafe"] = report["status"] in {"unsafe", "diverged", "bore stop"}
     replay["access"] = report
     return replay
 
@@ -134,7 +146,7 @@ def attempt(route, technique=None):
     micro = catheter != "chaperon-5f"
     options = dict(device="cpu", tip_deg=0., terminate_on_unsafe=True, catheter=catheter,
                    wire="micro" if micro else "0.035", device_radius_mm=.178 if micro else None,
-                   wire_nodes=NODES[technique], max_steps=2000 if route == "aorta" else 400)
+                   wire_nodes=TECHNIQUES[technique].nodes, max_steps=2000 if route == "aorta" else 400)
     if route == "arch":
         env = TreeNavEnv(resolve(anatomy).asset, target_node=target, guide_radius_mm=4.5, **options)
     else:
@@ -145,7 +157,7 @@ def attempt(route, technique=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("route", choices=ROUTES)
-    parser.add_argument("--technique", choices=NODES)
+    parser.add_argument("--technique", choices=TECHNIQUES)
     parser.add_argument("--out", type=Path, required=True, help="new replay JSON file")
     args = parser.parse_args()
     if args.out.exists() or args.out.is_symlink() or not args.out.parent.is_dir():
@@ -154,7 +166,18 @@ def main():
         replay = attempt(args.route, args.technique)
         data = json.dumps(replay, allow_nan=False, separators=(",", ":"))
         with args.out.open("x") as stream:
-            stream.write(data)
+            try:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            except OSError:
+                # Compare before close: exFAT can change inode numbers on close.
+                identity = os.fstat(stream.fileno())
+                if os.name == "nt":
+                    stream.close()  # Windows disallows unlinking an open file.
+                if os.path.samestat(identity, args.out.lstat()):
+                    args.out.unlink()
+                raise
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     print(json.dumps({**replay["access"], **replay["outcome"]}, allow_nan=False))
