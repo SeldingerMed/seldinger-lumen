@@ -66,9 +66,9 @@ and the peak force each device exerted on the vessel wall in the last step.
 | `pair-arch` | On the generated arch, bring the straight catheter into the left subclavian artery before the wire reaches the ring at the far end. |
 
 Keep the wire ahead. To park, advance the catheter until both tips are
-past the ring in the target branch. The very next simulator step must be
-a hold. Call `move` with `{}` to hold
-both hands still for one step. Both tips must stay in the branch.
+past the ring in the target branch. On the very next step, call `move`
+with `{}` to hold both hands still. Both tips must stay in the branch,
+and the hold must finish before time expires.
 `finish` reports your verdict. It cannot replace the hold.
 
 Run all three locally without a model:

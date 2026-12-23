@@ -47,11 +47,11 @@ class Access:
         if info["success"]:
             self.reached = bool(entered and not self.park)
             return "reached the target" if self.reached else "wire only"
-        if self.pending and not any(action) and entered and not terminated:
-            self.reached = True
-            return "parked"
         if terminated or truncated:
             return "out of procedure time"
+        if self.pending and not any(action) and entered:
+            self.reached = True
+            return "parked"
         # A move or turn instead of the release frame cannot certify a park.
         self.pending = self.park and entered and action[2] > 0 and not any(action[:2])
         return None

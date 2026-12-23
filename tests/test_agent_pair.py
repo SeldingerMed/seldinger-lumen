@@ -178,6 +178,11 @@ def test_access_requires_both_tips_and_an_actual_release(solver, monkeypatch):
     info["success"] = False
     park = paired.Access(env, "arch", park=True)
     push = [0, 0, 1, 0]
+    for term, trunc in [(False, True), (True, False)]:
+        expired = paired.Access(env, "arch", park=True)
+        assert expired.step(push, info, False, False) is None and expired.pending
+        assert expired.step([0] * 4, info, term, trunc) == "out of procedure time"
+        assert not expired.reached and not expired.outcome(.3)["safe"]
     assert park.step(push, info, False, False) is None
     assert park.step([0, .1, 0, 0], info, False, False) is None
     assert park.step([0] * 4, info, False, False) is None
