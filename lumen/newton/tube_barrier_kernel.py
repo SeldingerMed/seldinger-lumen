@@ -82,6 +82,24 @@ def _bend(a: wp.vec3, b: wp.vec3, before: wp.vec3, after: wp.vec3):
 
 
 @wp.func
+def _wire_bend(p: wp.vec3, q: wp.vec3, before: wp.vec3, after: wp.vec3,
+               c0: wp.vec3, c1: wp.vec3, cn: wp.vec3, cm: wp.vec3, band: float):
+    g = _bend(p, q, before, after)
+    if band > 0.0:
+        axis = wp.normalize(q - p)
+        for end in range(2):
+            a = c0 if end == 0 else cn
+            b = c1 if end == 0 else cm
+            if wp.length(after - q) > 0.0:
+                dist = wp.max(wp.length(p - a), wp.length(q - b))
+                g += wp.max(0.0, 1.0 - dist / band) * (_bow(axis, wp.normalize(after - q)) - g)
+            if wp.length(p - before) > 0.0:
+                dist = wp.max(wp.length(q - a), wp.length(p - b))
+                g += wp.max(0.0, 1.0 - dist / band) * (-_bow(axis, wp.normalize(p - before)) - g)
+    return g
+
+
+@wp.func
 def _facet(a: wp.vec3, b: wp.vec3, g: wp.vec3, j: int):
     if j == 8:
         return b
@@ -133,6 +151,9 @@ def _closest(p: wp.vec3, pose: wp.array(dtype=wp.transform), ids: wp.array(dtype
     return bk, bu, foot
 
 
+_Fade = wp.types.vector(length=7, dtype=wp.float32)
+
+
 @wp.kernel
 def accumulate_coaxial_coupling(
     color_group: wp.array(dtype=wp.int32),
@@ -148,6 +169,7 @@ def accumulate_coaxial_coupling(
     body_forces: wp.array(dtype=wp.vec3),
     body_hessian_ll: wp.array(dtype=wp.mat33),
     drag: wp.array(dtype=wp.float32),
+    torques: wp.array(dtype=wp.vec3),
 ):
     """Sliding coaxial coupling (L0d.2b): keep each guidewire node within the catheter's
     inner lumen. The catheter centerline is read LIVE from body_q (no host rebuild) — so
@@ -189,19 +211,29 @@ def accumulate_coaxial_coupling(
     after = q
     if t + 2 < color_group.shape[0] and color_group[t + 2] // n_assembly_per_env == env:
         after = wp.transform_get_translation(body_q[color_group[t + 2]])
-    bend = _bend(p, q, before, after)
+    band = r_inner if n_cath_per_env > 2 else 0.0
+    bend = _wire_bend(p, q, before, after, c0, c1, cn, cm, band)
+    earlier = before
+    if t > 1 and color_group[t - 2] // n_assembly_per_env == env:
+        earlier = wp.transform_get_translation(body_q[color_group[t - 2]])
+    incoming = _wire_bend(before, p, earlier, q, c0, c1, cn, cm, band)
     shaft = float(1.0)
-    crossing = float(-1.0)
+    fades = _Fade(1.0)
     for end in range(2):
         center = c0 if end == 0 else cn
         axis = wp.normalize(c1 - c0) if end == 0 else wp.normalize(cn - cm)
         rim_id = cath_ids[cath0] if end == 0 else cath_ids[cathN - 1]
-        z = wp.dot(p - center, axis)
         # Fade the inside node's shaft sample as the intersection
         # approaches that node from either side. The rim takes its place.
         zb = wp.dot(before - center, axis)
-        if z * zb < 0.0:
-            shaft = wp.min(shaft, z / (z - zb))
+        for j in range(8):
+            zr = wp.dot(_facet(before, p, incoming, j + 1) - center, axis)
+            if zb == 0.0 or zb * zr < 0.0:
+                u = float(0.0)
+                if zb != 0.0:
+                    u = zb / (zb - zr)
+                shaft = wp.min(shaft, 1.0 - (float(j) + u) * 0.125)
+            zb = zr
         # Own the left endpoint of each facet. Include the last node
         # once even when the outgoing link is absent.
         left = p
@@ -218,11 +250,16 @@ def accumulate_coaxial_coupling(
             if zl != 0.0:
                 u = zl / (zl - zr)
             weight = (float(j) + u) * 0.125
-            if zl == 0.0 and zr == 0.0 and j > 0 and wp.length(bend) == 0.0:
+            # Fade both vertices bracketing each intersection, even
+            # when this one link crosses multiple opening planes.
+            if j > 0:
+                fades[j - 1] = wp.min(fades[j - 1], u)
+            if j < 7:
+                fades[j] = wp.min(fades[j], 1.0 - u)
+            if zl == 0.0 and zr == 0.0 and j > 0:
                 left = right
                 continue
             shaft = wp.min(shaft, weight)
-            crossing = weight
             delta = left - center + u * (right - left)
             left = right
             offset = delta - wp.dot(delta, axis) * axis
@@ -233,6 +270,11 @@ def accumulate_coaxial_coupling(
                 # Both rods update from the same gap. Bound the relative
                 # transverse step by the sum of the two diagonal blocks.
                 block = (1.0 + float(two_way)) * kappa * (wp.identity(n=3, dtype=float) - wp.outer(axis, axis))
+                if two_way == 1:
+                    # Move the chord reaction to its actual rim crossing.
+                    moment = wp.cross(p - center + weight * (q - p), reaction)
+                    wp.atomic_add(torques, bid, (1.0 - weight) * moment)
+                    wp.atomic_add(torques, other, weight * moment)
                 if mu > 0.0:
                     old_p = wp.transform_get_translation(previous[bid])
                     old_q = wp.transform_get_translation(previous[other])
@@ -259,14 +301,11 @@ def accumulate_coaxial_coupling(
         point = p
         weight = float(0.0)
         if sample > 0:
-            # On a straight bore with a straight wire link, endpoints
-            # and rims already bound every offset by convexity.
-            if other == bid or (n_cath_per_env == 2 and wp.length(wp.cross(q - p, p - before)) == 0.0
-                                and wp.length(wp.cross(q - p, after - q)) == 0.0):
+            if other == bid:
                 break
             point = _facet(p, q, bend, sample)
             weight = float(sample) * 0.125
-            scale = wp.min(1.0, 8.0 * wp.abs(crossing - weight)) / 7.0
+            scale = fades[sample - 1] / 7.0
         if scale == 0.0 or wp.dot(point - c0, c1 - c0) < 0.0 or wp.dot(point - cn, cn - cm) > 0.0:
             continue
         bk, bu, foot = _closest(point, body_q, cath_ids, cath0, cathN)
@@ -276,13 +315,33 @@ def accumulate_coaxial_coupling(
         if dwall >= d_hat:
             continue
         er = wp.normalize(radial)
-        f = (-scale * kappa * (d_hat - dwall)) * er
         ca = cath_ids[bk]
         cb = cath_ids[bk + 1]
         a = wp.transform_get_translation(body_q[ca])
         b = wp.transform_get_translation(body_q[cb])
         axis = wp.normalize(b - a)
-        h = (1.0 + float(two_way)) * scale * kappa * (wp.identity(n=3, dtype=float) - wp.outer(axis, axis))
+        if sample > 0:
+            # Fade the extra sample continuously as both links straighten.
+            # Use midpoint heights relative to the contact activation band.
+            prior = wp.transform_get_translation(body_q[cath_ids[wp.max(cath0, bk - 1)]])
+            following = wp.transform_get_translation(body_q[cath_ids[wp.min(cathN - 1, bk + 2)]])
+            bow = wp.length(_bend(a, b, prior, following)) * wp.length(b - a)
+            bow += wp.length(bend) * wp.length(q - p)
+            scale *= wp.min(1.0, bow / wp.max(2.0 * d_hat, 1.e-12))
+        f = (-scale * kappa * (d_hat - dwall)) * er
+        # Keep the radial direction in the implicit block even when the
+        # closest facet is not parallel to its parent chord.
+        tangent = wp.normalize(wp.cross(er, wp.cross(axis, er)))
+        h = (1.0 + float(two_way)) * scale * kappa * (wp.identity(n=3, dtype=float) - wp.outer(tangent, tangent))
+        if two_way == 1:
+            wire_arm = point - (p + weight * (q - p))
+            cath_arm = foot - (a + bu * (b - a))
+            wire_moment = wp.cross(wire_arm, f)
+            cath_moment = wp.cross(f, cath_arm)
+            wp.atomic_add(torques, bid, (1.0 - weight) * wire_moment)
+            wp.atomic_add(torques, other, weight * wire_moment)
+            wp.atomic_add(torques, ca, (1.0 - bu) * cath_moment)
+            wp.atomic_add(torques, cb, bu * cath_moment)
         if mu > 0.0:
             old_p = wp.transform_get_translation(previous[bid])
             old_q = wp.transform_get_translation(previous[other])

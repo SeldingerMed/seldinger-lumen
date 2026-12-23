@@ -9,7 +9,7 @@ from lumen.core.tree import is_open_entry
 from lumen.wire_data import SEGMENT_MM, device_force_n
 
 
-def _bore_path(nodes):
+def _bore_path(nodes, bore=None, clearance=0.):
     """Eight inscribed facets per link. Mirrored by _bow and _facet in Warp."""
     link = np.diff(nodes, axis=0)
     length = np.linalg.norm(link, axis=1, keepdims=True)
@@ -31,11 +31,23 @@ def _bore_path(nodes):
         denom = (incoming**2 + outgoing**2).sum(axis=1, keepdims=True)
         dot = np.maximum(0., (incoming * outgoing).sum(axis=1, keepdims=True))
         g[1:-1] = (incoming + outgoing) * np.divide(dot, denom, out=np.zeros_like(dot), where=denom > 0)
+        # At a seated opening ignore the extra turn on the free tail.
+        # Fade back to the wire's own estimate as the links separate.
+        if bore is not None and len(bore) > 2 and clearance > 0.:
+            for opening, neighbor in ((bore[0], bore[1]), (bore[-1], bore[-2])):
+                dist = np.maximum(np.linalg.norm(nodes[:-2] - opening, axis=1),
+                                  np.linalg.norm(nodes[1:-1] - neighbor, axis=1))
+                g[:-1] += np.maximum(0., 1 - dist[:, None] / clearance) * (right - g[:-1])
+                dist = np.maximum(np.linalg.norm(nodes[2:] - opening, axis=1),
+                                  np.linalg.norm(nodes[1:-1] - neighbor, axis=1))
+                g[1:] += np.maximum(0., 1 - dist[:, None] / clearance) * (left - g[1:])
     # Solve the circle equation at a given fraction along the chord.
     g2 = (g * g).sum(axis=1, keepdims=True)
     u = np.arange(8) / 8
     v = 4 * u * (1 - u)
     height = length * v / (1 - g2 + np.sqrt((1 - g2)**2 + 4 * g2 * v))
+    if not np.any(g):
+        return nodes
     points = nodes[:-1, None] + u[:, None] * link[:, None] + height[..., None] * g[:, None]
     return np.vstack((points.reshape(-1, 3), nodes[-1]))
 
@@ -48,12 +60,14 @@ def shared_length(wire, cath, clearance):
     segment capsule certify their whole chord (convexity). Bisect only the
     chords that straddle a bend; fail closed at the resolution limit.
     """
+    if len(wire) < 2 or len(cath) < 2 or np.any((np.diff(wire, axis=0)**2).sum(axis=1) < 1.e-12):
+        return 0.
     segments = np.diff(cath, axis=0)
     norm2 = (segments * segments).sum(axis=1)
     if np.any(norm2 < 1e-12):
         return 0.
     planes = ((cath[0], segments[0]), (cath[-1], -segments[-1]))
-    wire, cath = _bore_path(wire), _bore_path(cath)
+    wire, cath = _bore_path(wire, cath, clearance), _bore_path(cath)
     segments = np.diff(cath, axis=0)
     norm2 = (segments * segments).sum(axis=1)
     if np.any(norm2 <= 0.):
@@ -78,16 +92,29 @@ def shared_length(wire, cath, clearance):
     right = a[use] + hi[use, None] * v[use]
     length = np.linalg.norm(right - left, axis=1).sum()
 
-    def inside(points):
-        d = points[:, None] - cath[:-1]
-        t = np.clip((d * segments).sum(axis=2) / norm2, 0., 1.)
-        return np.linalg.norm(d - t[..., None] * segments, axis=2) <= clearance
+    def inside(points, start, stop):
+        d = points[:, None] - cath[start:stop]
+        links = segments[start:stop]
+        t = np.clip((d * links).sum(axis=2) / norm2[start:stop], 0., 1.)
+        return np.linalg.norm(d - t[..., None] * links, axis=2) <= clearance
 
+    # Bound both axes of the capsule comparison, even during bisection.
     for _ in range(10):
-        l, h = inside(left), inside(right)
-        if not l.any(axis=1).all() or not h.any(axis=1).all():
-            return 0.
-        split = ~(l & h).any(axis=1)
+        split = np.ones(len(left), dtype=bool)
+        for i in range(0, len(left), 256):
+            batch = slice(i, i + 256)
+            seen = np.zeros((2, len(left[batch])), dtype=bool)
+            for j in range(0, len(segments), 256):
+                end = min(j + 256, len(segments))
+                lo_hit = inside(left[batch], j, end)
+                hi_hit = inside(right[batch], j, end)
+                seen[0] |= lo_hit.any(axis=1)
+                seen[1] |= hi_hit.any(axis=1)
+                split[batch] &= ~(lo_hit & hi_hit).any(axis=1)
+                if not split[batch].any():
+                    break
+            if not seen.all():
+                return 0.
         if not split.any():
             return float(length)
         mid = .5 * (left[split] + right[split])

@@ -179,7 +179,7 @@ class TubeVBDSolver(SolverVBD):
                         self._coax_n_cath_per_env, self._coax_n_assembly_per_env,
                         self._coax_r_inner, self._coax_kappa, self._coax_d_hat,
                         self._coax_two_way, self._bore_previous, self._bore_mu, dt],
-                outputs=[self.body_forces, self.body_hessian_ll, self._bore_drag],
+                outputs=[self.body_forces, self.body_hessian_ll, self._bore_drag, self.body_torques],
                 device=self.device,
             )
         body_color_groups = model.body_color_groups

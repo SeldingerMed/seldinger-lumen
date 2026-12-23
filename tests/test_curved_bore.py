@@ -27,7 +27,7 @@ def test_staggered_arc(profile, wire, radius):
     assert shared_length(straight + [0., 0., clearance + .001], straight, clearance) == 0.
 
 
-def _forces(w, c, clearance):
+def _contact(w, c, clearance):
     wp = pytest.importorskip("warp")
     pytest.importorskip("newton")
     from lumen.newton.tube_barrier_kernel import accumulate_coaxial_coupling
@@ -38,13 +38,18 @@ def _forces(w, c, clearance):
     pose[:, 6] = 1
     with wp.ScopedDevice("cpu"):
         forces = wp.zeros(n + m, dtype=wp.vec3)
+        torques = wp.zeros(n + m, dtype=wp.vec3)
         wp.launch(accumulate_coaxial_coupling, dim=n, inputs=[
             wp.array(np.arange(n), dtype=wp.int32),
             wp.array([1] * n + [0] * m, dtype=wp.int32), wp.array(pose, dtype=wp.transform),
             wp.array(np.arange(n, n + m), dtype=wp.int32), m, m, n + m, clearance, 100., clearance / 2, 1,
             wp.array(pose, dtype=wp.transform), 0., .0025,
-        ], outputs=[forces, wp.zeros(n + m, dtype=wp.mat33), wp.zeros(1, dtype=float)])
-    return forces.numpy()
+        ], outputs=[forces, wp.zeros(n + m, dtype=wp.mat33), wp.zeros(1, dtype=float), torques])
+    return forces.numpy(), torques.numpy()
+
+
+def _forces(w, c, clearance):
+    return _contact(w, c, clearance)[0]
 
 
 @pytest.mark.parametrize("radius", [30, 10, 3, 1.37])
@@ -111,3 +116,57 @@ def test_single_straight_bore_sees_bowed_wire():
     w = np.array([[-1., 1., 0.], *c, [3., 1., 0.]])
     assert shared_length(w, c, .032) == 0.
     assert _forces(w, c, .032)[:len(w), 1].sum() > 0
+
+
+def test_seated_opening_links():
+    c = np.array([[0., 0., 0.], [2., 0., 0.], [4., 1., 0.], [6., 2., 0.]])
+    w = np.vstack(([-2., 0., 0.], c, [8., 3., 0.]))
+    np.testing.assert_array_equal(_forces(w, c, .032), 0.)
+    assert shared_length(w, c, .032) > 6.
+    assert shared_length(w[::-1], c[::-1], .032) > 6.
+
+
+def test_wire_must_have_nondegenerate_links():
+    c = np.array([[0., 0., 0.], [2., 0., 0.], [4., 0., 0.]])
+    for w in (c[:0], c[:1], c[[0, 1, 1, 2]]):
+        assert shared_length(w, c, .032) == 0.
+
+
+def test_straight_load_continuity():
+    w = np.array([[1., .25, 0.], [2., .25, 0.], [3., .25, 0.]])
+    c = np.array([[0., 0., 0.], [2., 0., 0.], [4., 0., 0.]])
+    ref = _forces(w, c[::2], .3)[:3]
+    np.testing.assert_allclose(_forces(w, c, .3)[:3], ref, atol=.001)
+    w[1, 1] += 1.e-6
+    np.testing.assert_allclose(_forces(w, c[::2], .3)[:3], ref, atol=.001)
+    w[:, 0] = 0.
+    w[:, 2] = [-1., 0., 1.]
+    ref = _forces(w, c, .3)[:3]
+    w[1, 1] -= 1.e-6
+    np.testing.assert_allclose(_forces(w, c, .3)[:3], ref, atol=.001)
+
+
+def test_curved_moment_balance():
+    w, c = _pair(5)
+    w[:, 2] = .04
+    forces, torques = _contact(w, c, .032)
+    moment = np.cross(np.vstack((w, c)), forces) + torques
+    np.testing.assert_allclose(moment.sum(axis=0), 0, atol=1.e-5)
+
+
+def test_crossing_both_openings_is_symmetric():
+    c = np.array([[-1., 0., 0.], [0., 0., 0.], [1., 0., 0.]])
+    w = np.array([[-3., .45, 0.], [-2., .35, 0.], [2., .35, 0.], [3., .45, 0.]])
+    f = _forces(w, c, .30)
+    assert f[len(w), 1] > 0
+    np.testing.assert_allclose(f[len(w), 1], f[-1, 1], atol=1.e-5)
+    np.testing.assert_allclose(f, _forces(w[::-1], c, .30)[[3, 2, 1, 0, 4, 5, 6]], atol=1.e-5)
+
+
+def test_long_rod_crosses_block_boundaries():
+    wire = np.zeros((300, 3))
+    wire[:, 0] = np.arange(300) * 2.
+    cath = wire.copy()
+    assert shared_length(wire, cath, .032) == pytest.approx(598.)
+    wire[260, 2] = .04
+    assert shared_length(wire, cath, .032) == 0.
