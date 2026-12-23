@@ -86,9 +86,13 @@ distances to the **same** catheter segment. Distance to a segment is convex
 along a line. Subdivision tightens the bound. The test also computes the
 actual line-plane intersection, so a loose upper bound cannot by itself
 establish a rim failure. The regression now checks the full span and
-both openings through all three cycles. On the corrected CPU run, the
+both openings through all three cycles. On the original rim fix (`a6a3108`), the
 largest distal offset was 0.211200 mm. The full shared span stayed within
-0.247 mm over all 241 poses.
+0.247 mm over all 241 poses. Restoring the pre-fix kernel body from
+`ea949f3` in a throwaway copy reproduced a 0.352705 mm distal offset
+against a 0.300 mm limit. With the new shaft samples, dropping just the rim
+reaction no longer breaks that run, but fails the two isolated crossing
+tests in `tests/test_curved_bore.py`.
 
 The solver samples each wire segment straddling either moving end plane.
 As a crossing approaches a node, the shaft contribution fades to avoid
@@ -131,8 +135,10 @@ wire supports `None`. A stop holds for the rest of the action on that rod.
 The pair needs at least ten wire nodes. Three segments extend beyond each
 end of the catheter at setup. Starting both hands together let the fixed wire
 base pin the moving catheter at the first bend. The proximal tail leaves the
-wire hand outside the bore. The seed smooths the first six segments, then the
-rods settle together. Reset restores both poses. Each hand follows a separate
+wire hand outside the bore. At an open inlet, the seed straightens only
+those three exposed segments. That leaves the catheter hand on the route
+instead of fixing it on a chord across the turn. Internal starts retain
+the six-segment chord. The rods then settle together. Reset restores both poses. Each hand follows a separate
 rail and withdraws over its own path. The catheter hand follows the wire; the
 wire hand follows its own shaft. The contact solve guides the free tips.
 The original support gap still stops
@@ -151,9 +157,9 @@ both outer surfaces and the same wall friction model as one-wire navigation.
 | Containment | Measure before correcting free nodes and stopping outward motion | Same with the outer radius |
 | Support | Retain the wire's original support gap as a guard against compression | Keep at least one segment of shared wire; no second virtual support |
 
-After each correction, clip every wire link against both end planes. Check
-all crossings and bound each shared chord by distances to one shaft segment,
-subdividing at bends. Lost overlap or an unresolved fit ends the episode with
+After each correction, clip every wire facet against both end planes.
+Check all crossings and bound each shared chord by distances to one shaft
+facet, subdividing at bends. Lost overlap or an unresolved fit ends the episode with
 `unsafe=True` and `bore_conflict=True`. A nonfinite rod ends it as diverged.
 
 `info["wire"]` and `info["catheter"]` report peak vessel overlap before
@@ -164,6 +170,48 @@ wall cell and to the combined grid. It converts the largest cell load over
 the action with `lumen.wire_data.device_force_n`. The combined peak need not
 be the sum of the two peaks. These are vessel forces, not force to push the
 wire through the catheter.
+
+## Curved bore
+
+Two sets of straight links on the same circle can press against each
+other in the model. With nodes 2 mm apart along the arc and staggered by
+1 mm, the midpoint error is `R (1 - cos(1/R))` mm. At a 15 mm bend it
+exceeds the 0.032 mm clearance of the SL-10 with a 0.178 mm wire. The
+old contact model already reacted at a 30 mm bend, before the fit check
+failed. That can add drag during sliding. It does not give a correction
+factor for a loaded run.
+
+The solver and the fit check now divide each link into eight short chords
+of a circular arc through its endpoints. The end planes still use the
+first and last link directions. There is **no extra clearance**.
+
+- For a turn `t` between equal links, the midpoint height divided by half
+  the chord is `tan(t/4)`. Use the outward normal at each end to form
+  two such vectors `a` and `b`. At an internal link, multiply their sum
+  by `max(0, a dot b) / (|a|² + |b|²)`, or zero for two straight turns.
+  This reproduces equal turns and leaves an isolated corner at its node.
+  End links use the only available turn. The formula limits the bow for
+  turns beyond 90 degrees. A single link stays straight.
+- The smallest radius tested is **1.37 mm**. On each route, sample the
+  centreline at distances `s`, `s+2`, `s+4` mm and advance `s` in 0.01 mm
+  increments. The smallest circumradii were 1.499 mm at 51.64 mm on the
+  M1 approach and 1.376 mm at 666.35 mm on the aorta route. These are
+  bends at the rod scale, not vessel widths or raw voxel-scale corners.
+- On a 1.37 mm circle the largest facet spans the outer eighth of the
+  chord. With `h = 1/R`, its angle is `h - asin(0.75 sin(h))`. The radial
+  error `R (1 - cos(angle/2))` is under 0.0073 mm. Even twice that is
+  below the 0.016 mm contact band. This bound describes the sampled circle,
+  not arbitrary changing curvature. The tests also include a gradual turn,
+  a local escape and a wire crossing either rim outside the opening.
+
+The solver samples the wire nodes and distributes an additional contact
+sample over the seven interior vertices on a curved pair. It checks the
+intersection with each rim separately. The force is shared by the parent
+nodes; axial slip uses their material coordinates. The transverse solve
+accounts for both rods moving in response to the same gap. Paired navigation
+uses a penalty of 24,000 solver force units/mm (model parameter). The raw
+solver keeps its default. This is compliant contact. The separate fit check
+must still certify the whole span, not just the force samples.
 
 ## Axial drag
 
@@ -211,8 +259,7 @@ with the wire ahead. The script checks the live positions and the tracked
 route distances. A guide must meet that test after a catheter push and
 again after a 50 ms hold. On the neck CTA both tips stayed on `e37` beyond
 `j4`. The replay's `access.status` says `parked`. The viewer measures the
-wire against the far end of the trunk, still 18.82 mm away. Continuing to
-push the wire instead of holding triggered a bore stop in a separate probe.
+wire against the far end of the trunk, still 18.70 mm away.
 
 For the arch and M1 runs the wire must also reach the environment target.
 The arch starts at `arch_mid`, as in the one-wire subclavian test, and
@@ -231,7 +278,7 @@ presets. The arch uses the straight model catheter, not the SL-10.
 
 ### CPU results
 
-Frozen source `906e18a`. Radii compare the minimum from `narrowest_lumen()`
+Frozen solver `92407af`. Radii compare the minimum from `narrowest_lumen()`
 with the catheter outer radius before the first push. All other pairs are
 wire / catheter. Overlap and wall force are maxima across all actions.
 Advance is the largest positive action-mean bore resistance during a wire
@@ -240,29 +287,77 @@ start. The script checks the 0.3 mm overlap limit before rounding.
 
 | Route and technique | Catheter + wire | Result | Steps | Radii (mm) | Overlap (mm) | Wall (N) | Advance (N) | Tips (mm) |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| neck-alternate | chaperon-5f + 0.035 | parked | 15 | 5.886 / 0.840 | 0.000 / 0.000 | 0.26610 / 0.00000 | 0.07877 | 40.70 / 36.49 |
-| arch-close | straight + micro | reached | 95 | 1.750 / 0.650 | 0.000 / 0.000 | 1.36070 / 2.10038 | 0.00411 | 67.28 / 64.39 |
-| aorta-alternate | chaperon-5f + 0.035 | bore stop | 39 | 2.596 / 0.840 | 0.000 / 0.000 | 2.87244 / 2.07116 | 0.07199 | 66.35 / 59.01 |
-| aorta-close | chaperon-5f + 0.035 | bore stop | 74 | 2.596 / 0.840 | 0.000 / 0.000 | 2.59915 / 2.43773 | 0.01495 | 54.34 / 51.50 |
-| aorta-probe | chaperon-5f + 0.035 | bore stop | 30 | 2.596 / 0.840 | 0.000 / 0.000 | 0.75766 / 2.36105 | 0.05912 | 46.97 / 38.11 |
-| m1-alternate | sl-10 + micro | bore stop | 1 | 1.367 / 0.280 | 0.000 / 0.000 | 0.00000 / 0.06920 | 0.01801 | 31.23 / 25.67 |
-| m1-close | sl-10 + micro | bore stop | 1 | 1.367 / 0.280 | 0.000 / 0.000 | 0.08383 / 0.00000 | 0.02172 | 21.33 / 15.19 |
-| m1-probe | sl-10 + micro | bore stop | 1 | 1.367 / 0.280 | 0.000 / 0.000 | 0.04922 / 0.00000 | 0.01382 | 17.50 / 12.02 |
+| neck-alternate | chaperon-5f + 0.035 | parked | 15 | 5.886 / 0.840 | 0.000 / 0.000 | 0.00000 / 0.00000 | 0.21414 | 40.81 / 35.17 |
+| arch-close | straight + micro | reached | 95 | 1.750 / 0.650 | 0.000 / 0.000 | 1.12870 / 1.42806 | 0.01050 | 67.27 / 64.37 |
+| aorta-alternate | chaperon-5f + 0.035 | bore stop | 71 | 2.596 / 0.840 | 0.072 / 0.053 | 7.93693 / 8.22786 | 0.77754 | 96.24 / 89.04 |
+| aorta-close | chaperon-5f + 0.035 | stalled | 115 | 2.596 / 0.840 | 0.000 / 0.000 | 4.10221 / 4.27035 | 0.06769 | 64.05 / 62.62 |
+| aorta-probe | chaperon-5f + 0.035 | stalled | 93 | 2.596 / 0.840 | 0.057 / 0.104 | 8.33177 / 9.41442 | 0.82686 | 88.19 / 87.31 |
+| m1-alternate | sl-10 + micro | bore stop | 5 | 1.367 / 0.280 | 0.000 / 0.000 | 0.59337 / 0.67281 | 0.14274 | 32.30 / 27.58 |
+| m1-close | sl-10 + micro | bore stop | 7 | 1.367 / 0.280 | 0.000 / 0.000 | 0.27150 / 0.32994 | 0.10440 | 21.09 / 18.95 |
+| m1-probe | sl-10 + micro | bore stop | 3 | 1.367 / 0.280 | 0.000 / 0.000 | 0.07054 / 0.00000 | 0.09566 | 18.55 / 11.97 |
+
+The first SL-10 wire pushes now last 100, 50 and 100 ms in table order.
+The mean resistance was 0.04229, 0.05694 and 0.04019 N. The previous
+pushes ended after 5, 5 and 17.5 ms. Their smaller readings (0.01801,
+0.02172 and 0.01382 N) cover different intervals and contact states.
+The [data sheet](../WIRE_DATA.md#force-to-advance-the-wire) uses a separate
+1 mm push through the straight model catheter, not the SL-10. Its mean
+changed from 0.018 to 0.016 N.
+
+### What stopped the old runs
+
+We replayed the saved actions on `b6e8d8e` and took the positions directly
+from the solver, before rounding for the viewer. All six final tracked wire
+distances matched. The 0.035 preset has a **0.450 mm** radius, so the 5F
+leaves **0.300 mm**, not 0.305. The table gives positions in zero-based
+link units. For example, 3.324 means 32.4% of the way along link 3.
+
+| Old 5F stop | Step | Wire / catheter positions | Offset (mm) | Excess (mm) | Local radii, wire / catheter (mm) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Alternate, shaft | 39 | 3.323545 / 1.023789 | 0.300095 | 0.000095 | 44.527 / 6.193 |
+| Close, shaft | 74 | 5.369772 / 1.024180 | 0.303846 | 0.003846 | 62.183 / 6.163 |
+| Probe, entry rim | 30 | 1.354068 / 0 | 0.304288 | 0.004288 | 6.928 / 6.850 |
+
+To reproduce the shaft offsets, clip each wire link at the opening planes,
+evaluate the nearest catheter segment at 1,001 equally spaced points and
+refine around the largest distance six times. Intersect the rim directly.
+Use the three nodes around the nearest node for each circumradius, or
+the first three at entry. These are measured violations of the old geometry,
+not failures to prove a fit within ten bisections. On alternate and close,
+the adjacent wire nodes and both rims were inside. The old solver sampled
+the nodes but missed the peak between them.
+
+On the **same poses**, the curved check accepts close (0.299065 mm) but
+still rejects alternate (0.302069 mm) and probe (0.309218 mm at entry).
+For M1 the original wire offsets were 0.035715, 0.035547 and 0.032350 mm
+against 0.032 mm. Only close still fails on the original pose. Reconstructing
+the curve alone would not fix these runs.
 
 ### Open routes
 
-A bore stop is unsafe even with zero vessel overlap. In each of these six
-runs the wire was advancing with the catheter hand still when the solver
-could no longer verify the wire inside the catheter. The shared-length
-check returned zero. This does not establish a vessel narrowing or tell
-which part of the bore failed.
+A bore stop is unsafe even with zero vessel overlap. A stall means ten
+steps without more than 0.3 mm of combined tip progress. Neither counts
+as access. These runs do not establish a physical limit of either device.
 
 - **`aorta`**: `aorta-cta`, left iliac inlet to brachiocephalic trunk.
-  Both tips stopped in the left iliac artery (`e6`), before the first
-  junction `j0` at 233.1 mm. Even the longest advance stopped short of
-  the aorta. None reached the turn into the trunk.
-- **`m1`**: `head-cta-aneurysm`, right internal carotid to `j2`. We use
-  the first middle cerebral edge (`e17`, `j1` to `j2`) as the M1 segment.
-  All three starting lengths stopped on the first wire push in the
-  infraclinoid carotid (`e15`), before `j0` at 51.6 mm. None got as far
-  as the first catheter push.
+  All three runs ended in the left iliac artery (`e6`), before the first
+  junction `j0` at 233.1 mm. Close and probe stalled with 7.80 and 3.75 mm
+  of wire still supported. Alternate passed the old stop at step 39 and
+  stopped at step 71 under higher wall loads.
+- **`m1`**: `head-cta-aneurysm`, right internal carotid to `j2`. The
+  first middle cerebral edge (`e17`, `j1` to `j2`) represents M1. All three
+  runs completed the first wire push and reached a catheter push. They
+  stopped in the infraclinoid carotid (`e15`) before `j0` at 51.6 mm.
+
+
+At the new stops, the same distance search on the reconstructed shafts
+found the following offsets. Neither rim was outside. The old straight
+chords would have missed the aorta breach (0.287059 mm). The fits fail
+on measured offsets, not the subdivision limit.
+
+| Run | Wire / catheter positions | Offset (mm) | Clearance (mm) |
+| --- | ---: | ---: | ---: |
+| aorta-alternate | 3.587 / 0.970 | 0.302449 | 0.300 |
+| m1-alternate | 3.534 / 0.750 | 0.032567 | 0.032 |
+| m1-close | 5.481 / 0.749 | 0.033723 | 0.032 |
+| m1-probe | 4.000 / 1.805 | 0.032149 | 0.032 |
