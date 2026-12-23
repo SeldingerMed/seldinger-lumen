@@ -26,7 +26,7 @@ def test_opening_reaction(end, z):
             wp.array([1] * n + [0, 0], dtype=wp.int32), wp.array(pose, dtype=wp.transform),
             wp.array([n, n + 1], dtype=wp.int32), 2, 2, n + 2, .3, 100., .1, 1,
             wp.array(pose, dtype=wp.transform), 0., .0025,
-        ], outputs=[forces, wp.zeros(n + 2, dtype=wp.mat33), wp.zeros(1, dtype=float)])
+        ], outputs=[forces, wp.zeros(n + 2, dtype=wp.mat33), wp.zeros(1, dtype=float), wp.zeros(n + 2, dtype=wp.vec3)])
     f = forces.numpy()
     np.testing.assert_allclose(f.sum(axis=0), 0, atol=1e-5)
     np.testing.assert_allclose(f[:, 1:], 0, atol=1e-6)
@@ -376,7 +376,7 @@ def test_no_double_load_at_rim(ids):
                 wp.array(q, dtype=wp.transform), wp.array(ids[2:], dtype=wp.int32),
                 2, 2, 4, .3, 100., .1, 1,
                 wp.array(q, dtype=wp.transform), 0., .0025,
-            ], outputs=[f, wp.zeros(4, dtype=wp.mat33), wp.zeros(1, dtype=float)])
+            ], outputs=[f, wp.zeros(4, dtype=wp.mat33), wp.zeros(1, dtype=float), wp.zeros(4, dtype=wp.vec3)])
             if depth == .5:
                 assert f.numpy()[ids[1], 0] == pytest.approx(-20. / 3., abs=.001)
             else:

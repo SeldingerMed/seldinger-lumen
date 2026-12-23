@@ -20,7 +20,7 @@ The buckling and bending values come from the solver's own stiffness and two sta
 | micro | Tip buckling, distal 10 mm | 0.0082 N (0.84 gf) | Traxcess 14 0.0065, Synchro2 0.010, pORTAL 14 0.013, Transend EX 0.014 N (phenox) | prediction, in range |
 | micro | Three-point bend, 10 mm span, 1 mm | 0.038 N at its stiffest joint, 28 mm back (0.016 N at the tip) | 0.04 to 0.07 N, 20 to 40 mm from the tip (phenox) | model parameter, just under the range |
 | micro | Tip rotation after one hub turn | 360° | 190 to 300° (phenox, ICA to MCA in an SL-10) | model limit |
-| micro | Force to advance through a microcatheter | 0.018 N mean bore drag | 0.14 to 0.36 N (phenox, ICA to ACA in an SL-10, manufacturer data) | simulation, below range |
+| micro | Force to advance through a microcatheter | 0.016 N mean bore drag | 0.14 to 0.36 N (phenox, ICA to ACA in an SL-10, manufacturer data) | simulation, below range |
 | both | Wall friction coefficient | 0.03 | 0.02 to 0.04, catheter on porcine aorta with the glycocalyx intact (Lin 2020) | model parameter, in range |
 | both | Largest push before the hand's grip slips | 1.33 N | needed to advance: 0.14 to 0.36 N (phenox) | model parameter |
 
@@ -61,7 +61,7 @@ With `wire="auto"`, Lumen switches to the microwire if the route calls for a wir
 
 ## Force to advance the wire
 
-On the shipped `head-neck-cta` scan, the first 1 mm push took 50 ms and met **0.018 N** of mean friction inside the catheter. The route starts in the left internal carotid artery and runs through the left anterior cerebral artery toward the right anterior cerebral artery (`j14` to `end9`). The `straight` catheter bends with the vessel. Its simulated shaft spans about 16 mm between the openings. With the wire centred in a straight tube, the same push met less than 0.000001 N of drag.
+On the shipped `head-neck-cta` scan, the first 1 mm push took 50 ms and met **0.016 N** of mean friction inside the catheter. The route starts in the left internal carotid artery and runs through the left anterior cerebral artery toward the right anterior cerebral artery (`j14` to `end9`). The `straight` catheter bends with the vessel. Its simulated shaft spans about 16 mm between the openings. With the wire centred in a straight tube, the same push met less than 0.000001 N of drag.
 
 ```python
 from lumen import cases

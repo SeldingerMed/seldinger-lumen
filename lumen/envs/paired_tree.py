@@ -9,6 +9,49 @@ from lumen.core.tree import is_open_entry
 from lumen.wire_data import SEGMENT_MM, device_force_n
 
 
+def _bore_path(nodes, bore=None, clearance=0.):
+    """Eight inscribed facets per link. Mirrored by _bow and _facet in Warp."""
+    link = np.diff(nodes, axis=0)
+    length = np.linalg.norm(link, axis=1, keepdims=True)
+    direction = link / np.maximum(length, 1.e-12)
+    # End turns estimate the outward sagitta of a circular link. Keep
+    # only the common turn so isolated tip corners stay at their nodes.
+    def bow(axis, neighbor):
+        cosine = (axis * neighbor).sum(axis=1, keepdims=True)
+        # sin(theta) / (1 + cos(theta) + 2 cos(theta/2)) = tan(theta/4).
+        c = np.maximum(0., cosine)
+        return (cosine * axis - neighbor) / (1 + c + np.sqrt(2 + 2 * c))
+
+    g = np.zeros_like(direction)
+    if len(g) > 1:
+        left = -bow(direction[1:], direction[:-1])
+        right = bow(direction[:-1], direction[1:])
+        g[0], g[-1] = right[0], left[-1]
+        incoming, outgoing = left[:-1], right[1:]
+        denom = (incoming**2 + outgoing**2).sum(axis=1, keepdims=True)
+        dot = np.maximum(0., (incoming * outgoing).sum(axis=1, keepdims=True))
+        g[1:-1] = (incoming + outgoing) * np.divide(dot, denom, out=np.zeros_like(dot), where=denom > 0)
+        # At a seated opening ignore the extra turn on the free tail.
+        # Fade back to the wire's own estimate as the links separate.
+        if bore is not None and len(bore) > 2 and clearance > 0.:
+            for opening, neighbor in ((bore[0], bore[1]), (bore[-1], bore[-2])):
+                dist = np.maximum(np.linalg.norm(nodes[:-2] - opening, axis=1),
+                                  np.linalg.norm(nodes[1:-1] - neighbor, axis=1))
+                g[:-1] += np.maximum(0., 1 - dist[:, None] / clearance) * (right - g[:-1])
+                dist = np.maximum(np.linalg.norm(nodes[2:] - opening, axis=1),
+                                  np.linalg.norm(nodes[1:-1] - neighbor, axis=1))
+                g[1:] += np.maximum(0., 1 - dist[:, None] / clearance) * (left - g[1:])
+    # Solve the circle equation at a given fraction along the chord.
+    g2 = (g * g).sum(axis=1, keepdims=True)
+    u = np.arange(8) / 8
+    v = 4 * u * (1 - u)
+    height = length * v / (1 - g2 + np.sqrt((1 - g2)**2 + 4 * g2 * v))
+    if not np.any(g):
+        return nodes
+    points = nodes[:-1, None] + u[:, None] * link[:, None] + height[..., None] * g[:, None]
+    return np.vstack((points.reshape(-1, 3), nodes[-1]))
+
+
 def shared_length(wire, cath, clearance):
     """Length inside both opening planes, or zero on an unresolved bore conflict.
 
@@ -17,13 +60,21 @@ def shared_length(wire, cath, clearance):
     segment capsule certify their whole chord (convexity). Bisect only the
     chords that straddle a bend; fail closed at the resolution limit.
     """
+    if len(wire) < 2 or len(cath) < 2 or np.any((np.diff(wire, axis=0)**2).sum(axis=1) < 1.e-12):
+        return 0.
     segments = np.diff(cath, axis=0)
     norm2 = (segments * segments).sum(axis=1)
     if np.any(norm2 < 1e-12):
         return 0.
+    planes = ((cath[0], segments[0]), (cath[-1], -segments[-1]))
+    wire, cath = _bore_path(wire, cath, clearance), _bore_path(cath)
+    segments = np.diff(cath, axis=0)
+    norm2 = (segments * segments).sum(axis=1)
+    if np.any(norm2 <= 0.):
+        return 0.
     a, v = wire[:-1], np.diff(wire, axis=0)
     lo, hi = np.zeros(len(a)), np.ones(len(a))
-    for center, inward in ((cath[0], segments[0]), (cath[-1], -segments[-1])):
+    for center, inward in planes:
         z = (wire - center) @ inward
         dz = np.diff(z)
         t = np.divide(-z[:-1], dz, out=np.zeros_like(dz), where=dz != 0)
@@ -41,16 +92,29 @@ def shared_length(wire, cath, clearance):
     right = a[use] + hi[use, None] * v[use]
     length = np.linalg.norm(right - left, axis=1).sum()
 
-    def inside(points):
-        d = points[:, None] - cath[:-1]
-        t = np.clip((d * segments).sum(axis=2) / norm2, 0., 1.)
-        return np.linalg.norm(d - t[..., None] * segments, axis=2) <= clearance
+    def inside(points, start, stop):
+        d = points[:, None] - cath[start:stop]
+        links = segments[start:stop]
+        t = np.clip((d * links).sum(axis=2) / norm2[start:stop], 0., 1.)
+        return np.linalg.norm(d - t[..., None] * links, axis=2) <= clearance
 
+    # Bound both axes of the capsule comparison, even during bisection.
     for _ in range(10):
-        l, h = inside(left), inside(right)
-        if not l.any(axis=1).all() or not h.any(axis=1).all():
-            return 0.
-        split = ~(l & h).any(axis=1)
+        split = np.ones(len(left), dtype=bool)
+        for i in range(0, len(left), 256):
+            batch = slice(i, i + 256)
+            seen = np.zeros((2, len(left[batch])), dtype=bool)
+            for j in range(0, len(segments), 256):
+                end = min(j + 256, len(segments))
+                lo_hit = inside(left[batch], j, end)
+                hi_hit = inside(right[batch], j, end)
+                seen[0] |= lo_hit.any(axis=1)
+                seen[1] |= hi_hit.any(axis=1)
+                split[batch] &= ~(lo_hit & hi_hit).any(axis=1)
+                if not split[batch].any():
+                    break
+            if not seen.all():
+                return 0.
         if not split.any():
             return float(length)
         mid = .5 * (left[split] + right[split])
@@ -88,21 +152,26 @@ class PairedDrive:
         # Three exposed wire segments for the shaped tip. Build the catheter
         # straight at rest, then seat it in the wire's initial pose below.
         s = self.spacing * np.arange(env.wire_nodes)
-        # Smooth voxel-scale zigzags at the entry before laying down
-        # the two rods; retain the route bend and original node spacing.
+        # At an open inlet, smooth only the exposed tail to keep the
+        # fixed opening on the route. Preserve the longer seating chord
+        # for an internal launch with no exposed inlet behind it.
         seed = env._route_seed(s)[0]
-        axis = seed[6] - seed[0]
+        n = 3 if is_open_entry(env.tree, env.start_node) else 6
+        axis = seed[n] - seed[0]
         if np.linalg.norm(axis) < 1.e-6:
             raise ValueError("cannot seat a catheter on a closed entry chord")
         axis /= np.linalg.norm(axis)
-        seed[:6] = seed[6] + (s[:6] - s[6])[:, None] * axis
+        seed[:n] = seed[n] + (s[:n] - s[n])[:, None] * axis
         seed = env._clamp_seed_inside_lumen(seed)
         # Keep the wire hand proximal to the catheter opening. A fixed
         # wire base inside the moving bore would pin it to the vessel.
         rest = np.zeros((len(s) - 6, 3))
         rest[:, 2] = s[:-6]
         p = self.profile
-        return seed, dict(coax_d_hat=.2, catheter_points=rest, bore_friction=p.bore_friction,
+        # Model penalty in solver units/mm. The shorter activation band
+        # in a tight bore needs more stiffness than the vessel barrier.
+        return seed, dict(coax_d_hat=.2, coax_kappa=2.4e4, catheter_points=rest,
+                          bore_friction=p.bore_friction,
                           catheter_radius=p.outer_radius_mm,
                           catheter_inner_radius=p.inner_radius_mm,
                           catheter_stretch_stiffness=p.stretch_stiffness,

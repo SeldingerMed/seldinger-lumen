@@ -27,7 +27,7 @@ def test_axial_reaction(z, wire, cath, mu, rotate):
             wp.array([0, 1], dtype=wp.int32), wp.array([1, 1, 0, 0], dtype=wp.int32),
             wp.array(q, dtype=wp.transform), wp.array([2, 3], dtype=wp.int32),
             2, 2, 4, .3, 100., .1, 1, wp.array(prev, dtype=wp.transform), mu, .0025,
-        ], outputs=[forces, wp.zeros(4, dtype=wp.mat33), drag])
+        ], outputs=[forces, wp.zeros(4, dtype=wp.mat33), drag, wp.zeros(4, dtype=wp.vec3)])
     f = forces.numpy()
     np.testing.assert_allclose(f.sum(axis=0), 0, atol=1e-5)
     assert f[:2, 0].sum() < -4.
