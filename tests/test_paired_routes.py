@@ -94,7 +94,8 @@ def test_existing_output_refused_before_running(tmp_path, monkeypatch):
     assert path.read_text() == "preserve"
 
 
-def test_partial_file_does_not_block_retry(tmp_path, monkeypatch):
+@pytest.mark.parametrize("close_first", [False, True])
+def test_partial_file_does_not_block_retry(tmp_path, monkeypatch, close_first):
     from pathlib import Path
 
     from lumen.experiments import paired_routes
@@ -103,9 +104,11 @@ def test_partial_file_does_not_block_retry(tmp_path, monkeypatch):
     monkeypatch.setattr("sys.argv", ["paired_routes", "arch", "--out", str(path)])
     monkeypatch.setattr(paired_routes, "attempt", lambda *_: {"access": {}, "outcome": {}})
     original = Path.open
+    handles = []
 
     def limited(self, mode):
         stream = original(self, mode)
+        handles.append(stream)
         write = stream.write
 
         def partial(data):
@@ -117,6 +120,15 @@ def test_partial_file_does_not_block_retry(tmp_path, monkeypatch):
 
     with monkeypatch.context() as patch:
         patch.setattr(Path, "open", limited)
+        if close_first:
+            real = paired_routes.os
+
+            def same(a, b):
+                assert not handles[-1].closed
+                return real.path.samestat(a, b)
+
+            patch.setattr(paired_routes, "os", SimpleNamespace(
+                name="nt", fstat=real.fstat, path=SimpleNamespace(samestat=same)))
         with pytest.raises(SystemExit, match="2"):
             paired_routes.main()
     assert not path.exists()

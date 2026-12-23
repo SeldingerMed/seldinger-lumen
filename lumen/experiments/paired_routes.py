@@ -173,10 +173,12 @@ def main():
             except OSError:
                 # Compare before close: exFAT can change inode numbers on close.
                 identity = os.fstat(stream.fileno())
-                if os.name == "nt":
-                    stream.close()  # Windows disallows unlinking an open file.
                 if os.path.samestat(identity, args.out.lstat()):
-                    args.out.unlink()
+                    try:
+                        if os.name == "nt":
+                            stream.close()  # Windows disallows unlinking an open file.
+                    finally:
+                        args.out.unlink()
                 raise
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
