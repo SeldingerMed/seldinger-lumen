@@ -232,7 +232,7 @@ only. Every accepted chord must also fit the exact clearance. Exhausting
 subdivision without a fit proof stops the drive. If a fit is already
 proved, report the largest offset observed rather than reject the fit.
 
-After a solve, the two rods can move apart from the contact point in
+After a solve, the two axes can move back toward one another in
 proportion to their inverse masses. The hands stay fixed. Each contact
 uses the parent link weights at the closest points. At opposing contacts
 on a bend, reapply the constraints together and reconstruct the curves.
@@ -240,7 +240,10 @@ The model limits each free node's correction to 0.05 mm, one maximum
 hand increment. The correction aims inward by two float32 cell diagonals,
 one per rod, computed from the local coordinate spacings. This adds
 nothing to the bore. The position history and velocity lose only the
-outward relative component at contact. The projected positions must pass
+outward relative component in the iterative contact solve. For nearly
+opposed contacts that do not converge, the fallback removes residual
+normal motion together in inverse mass ratio. An idle hand in quasi-static
+mode leaves its rod at zero velocity. The projected positions must pass
 the full check after float32 storage and again after vessel containment.
 An invalid initial pose, loss of support or unresolved breach still stops
 the drive. A projection is not a measured force. The reported drag and
@@ -337,27 +340,26 @@ The last column gives the largest trial offset after vessel containment
 but before bore projection (`trial_offset_mm`),
 the largest offset after containment and the exact clearance, in mm.
 The two peaks need not occur on the same step. A failed pose stays in
-the maximum. The right M1 probe's stored peak rounds to the clearance;
-the unrounded check passed. No extra clearance was used.
+the maximum. No extra clearance was used.
 
 | Run | Catheter + wire | Result | Steps | Fit (mm) | Peak overlap (mm) | Peak wall force (N) | Advance (N) | Tips (mm) | Trial / stored / limit (mm) |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | neck-alternate | chaperon-5f + 0.035 | parked | 15 | 5.886 / 0.840 | 0.000 / 0.000 | 0.00000 / 0.00000 | 0.21313 | 40.81 / 35.16 | 0.213041 / 0.213041 / 0.300000 |
 | arch-close | straight + micro | reached | 95 | 1.750 / 0.650 | 0.000 / 0.000 | 1.12690 / 1.45980 | 0.01017 | 67.27 / 64.37 | 0.179843 / 0.179843 / 0.322000 |
-| left-m1-follow | sl-10 + micro | parked | 14 | 1.468 / 0.280 | 0.000 / 0.000 | 0.11243 / 0.32548 | 0.09944 | 37.70 / 36.26 | 0.046258 / 0.031997 / 0.032000 |
-| aorta-alternate | chaperon-5f + 0.035 | bore stop | 75 | 2.596 / 0.840 | 0.072 / 0.054 | 8.22536 / 8.33175 | 0.94238 | 101.09 / 92.82 | 0.362613 / 0.362613 / 0.300000 |
+| left-m1-follow | sl-10 + micro | parked | 14 | 1.468 / 0.280 | 0.000 / 0.000 | 0.11243 / 0.32791 | 0.09945 | 37.73 / 36.28 | 0.048557 / 0.031998 / 0.032000 |
+| aorta-alternate | chaperon-5f + 0.035 | bore stop | 75 | 2.596 / 0.840 | 0.072 / 0.054 | 8.18651 / 8.37456 | 1.01922 | 100.92 / 92.79 | 0.365323 / 0.365323 / 0.300000 |
 | aorta-close | chaperon-5f + 0.035 | stalled | 112 | 2.596 / 0.840 | 0.000 / 0.000 | 4.15032 / 4.36126 | 0.05531 | 64.05 / 62.65 | 0.211111 / 0.211111 / 0.300000 |
 | aorta-probe | chaperon-5f + 0.035 | stalled | 93 | 2.596 / 0.840 | 0.061 / 0.095 | 8.41511 / 9.48353 | 0.79594 | 88.15 / 87.34 | 0.297751 / 0.297751 / 0.300000 |
-| m1-alternate | sl-10 + micro | bore stop | 7 | 1.367 / 0.280 | 0.000 / 0.000 | 0.94619 / 0.66045 | 0.35873 | 35.68 / 29.12 | 0.062524 / 0.049131 / 0.032000 |
-| m1-close | sl-10 + micro | bore stop | 22 | 1.367 / 0.280 | 0.000 / 0.000 | 0.22469 / 0.55198 | 0.15790 | 21.65 / 19.85 | 0.050058 / 0.050058 / 0.032000 |
-| m1-probe | sl-10 + micro | stalled | 21 | 1.367 / 0.280 | 0.000 / 0.000 | 0.61320 / 1.67535 | 0.09544 | 19.22 / 18.15 | 0.044797 / 0.032000 / 0.032000 |
+| m1-alternate | sl-10 + micro | bore stop | 7 | 1.367 / 0.280 | 0.000 / 0.000 | 0.97859 / 0.66045 | 0.35452 | 35.67 / 29.12 | 0.061531 / 0.049539 / 0.032000 |
+| m1-close | sl-10 + micro | bore stop | 20 | 1.367 / 0.280 | 0.000 / 0.000 | 0.22469 / 0.55828 | 0.15830 | 21.52 / 19.81 | 0.049377 / 0.049377 / 0.032000 |
+| m1-probe | sl-10 + micro | bore stop | 8 | 1.367 / 0.280 | 0.000 / 0.000 | 0.27418 / 0.51790 | 0.09544 | 18.91 / 17.33 | 0.048301 / 0.045184 / 0.032000 |
 
 In `left-m1-follow`, the wire and catheter started at 30.10 and 24.17 mm,
 both on the internal carotid. The junction was at 32.12 mm. After seven
 alternating pushes, the operator requested five short catheter strokes,
 then resumed the alternating schedule with a full catheter command.
-The feed guard still applied. After the 50 ms hold, the tips were 5.57
-and 4.14 mm into M1. The wire was 19.60 mm short of `j8`, so the viewer's
+The feed guard still applied. After the 50 ms hold, the tips were 5.61
+and 4.16 mm into M1. The wire was 19.57 mm short of `j8`, so the viewer's
 wire endpoint flag is false. The replay's `access.status` records the park.
 
 The 5F clearance is 0.750 minus 0.450 mm using Lumen's 0.035 preset.
@@ -407,8 +409,8 @@ ended in `e6`, before the first junction `j0` at 233 mm on the 726.57 mm
 route. None tested branch selection in the arch.
 
 - `alternate` passed the old step 62 stop. The next loaded bend stopped
-  the wire 75 ms into the wire push on step 75, with a 6.02 mm bend radius
-  and 7.26 mm of wire ahead. The solver left a 0.362613 mm offset that the bounded
+  the wire 67.5 ms into the wire push on step 75, with a 6.06 mm bend radius
+  and 7.11 mm of wire ahead. The solver left a 0.365323 mm offset that the bounded
   correction could not resolve. Both rods stopped.
 - `close` spent its last ten controls pushing the wire. The catheter
   stayed behind it with 7.80 mm shared and 2.08 mm of lead at a 6.42 mm
@@ -423,7 +425,8 @@ the start of right M1 (`e17`) at 63.80 mm. The left M1 park does not
 clear this right-sided endpoint test.
 
 - `alternate` and `close` passed the earlier stops at steps 4 and 7.
-  Both later stopped during wire pushes, with bend radii of 4.62 and
-  2.95 mm and leads of 5.30 and 2.04 mm. Neither final pose fit the bore.
-- `probe` passed step 3 and stalled at a 3.42 mm bend with 3.65 mm
-  shared and a 2.01 mm lead. The wire stayed inside the catheter.
+  Both later stopped during wire pushes, with bend radii of 4.57 and
+  3.09 mm and leads of 5.29 and 2.04 mm. Neither final pose fit the bore.
+- `probe` passed step 3 and stopped on step 8, 90 ms into the second
+  catheter stroke of the cycle. The final frame shows a 3.65 mm bend
+  and 2.27 mm of lead. The bore check rejected a 0.045184 mm offset.
