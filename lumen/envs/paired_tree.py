@@ -52,79 +52,161 @@ def _bore_path(nodes, bore=None, clearance=0.):
     return np.vstack((points.reshape(-1, 3), nodes[-1]))
 
 
+class _Bore:
+    """Full-span certificate and a witness for the largest centre offset, in mm."""
+
+    def __init__(self, wire, cath, clearance):
+        self.offset = 0.
+        self.delta = np.zeros(3)
+        self.station = self.axis = 0.
+        self.length = self._measure(np.asarray(wire, float), np.asarray(cath, float), clearance)
+
+    def _record(self, stations, delta, axis):
+        if len(delta):
+            distances = np.linalg.norm(delta, axis=1)
+            i = distances.argmax()
+            if distances[i] > self.offset:
+                self.offset = float(distances[i])
+                self.delta = delta[i].copy()
+                self.station = stations[i]
+                self.axis = axis[i] if np.ndim(axis) else axis
+
+    def _measure(self, wire, cath, clearance):
+        if not (np.isfinite(wire).all() and np.isfinite(cath).all()
+                and np.isfinite(clearance) and clearance >= 0.):
+            return 0.
+        if len(wire) < 2 or len(cath) < 2 or np.any((np.diff(wire, axis=0)**2).sum(axis=1) < 1.e-12):
+            return 0.
+        segments = np.diff(cath, axis=0)
+        norm2 = (segments * segments).sum(axis=1)
+        if np.any(norm2 < 1e-12):
+            return 0.
+        planes = ((cath[0], segments[0]), (cath[-1], -segments[-1]))
+        count, outer = len(wire) - 1, len(cath) - 1
+        wire, cath = _bore_path(wire, cath, clearance), _bore_path(cath)
+        segments = np.diff(cath, axis=0)
+        norm2 = (segments * segments).sum(axis=1)
+        if np.any(norm2 <= 0.):
+            return 0.
+        # _bore_path uses a uniform number of facets per parent link,
+        # either eight or (for a straight rod) one. Retain material indices.
+        station = np.linspace(0., count, len(wire))
+        scale = count / (len(wire) - 1)
+        a, v = wire[:-1], np.diff(wire, axis=0)
+        lo, hi = np.zeros(len(a)), np.ones(len(a))
+        for end, (center, inward) in enumerate(planes):
+            z = (wire - center) @ inward
+            dz = np.diff(z)
+            t = np.divide(-z[:-1], dz, out=np.zeros_like(dz), where=dz != 0)
+            self._record(station[z == 0], wire[z == 0] - center, end * outer)
+            crosses = (dz != 0) & (t >= 0) & (t <= 1)
+            rim = a[crosses] + t[crosses, None] * v[crosses]
+            self._record(station[:-1][crosses] + scale * t[crosses], rim - center, end * outer)
+            lo = np.where(dz > 0, np.maximum(lo, t), lo)
+            hi = np.where(dz < 0, np.minimum(hi, t), hi)
+            hi[(dz == 0) & (z[:-1] < 0)] = -1
+        use = hi >= lo
+        left = a[use] + lo[use, None] * v[use]
+        right = a[use] + hi[use, None] * v[use]
+        length = np.linalg.norm(right - left, axis=1).sum()
+
+        s = station[:-1][use]
+        ends = np.column_stack((s + scale * lo[use], s + scale * hi[use]))
+        # Distances to each individual catheter facet are convex along
+        # a wire chord. The best common capsule therefore bounds its peak
+        # from above. The nearest distances at the ends bound it from below.
+        certified = False
+        for _ in range(21):
+            fits = True
+            split = np.zeros(len(left), dtype=bool)
+            for i in range(0, len(left), 256):
+                batch = slice(i, i + 256)
+                points = np.stack((left[batch], right[batch]), axis=1).reshape(-1, 3)
+                nearest = np.full(len(points), np.inf)
+                axis = np.zeros(len(points))
+                residual = np.zeros_like(points)
+                upper = np.full(len(points) // 2, np.inf)
+                for j in range(0, len(segments), 256):
+                    part = slice(j, min(j + 256, len(segments)))
+                    d = points[:, None] - cath[part]
+                    links = segments[part]
+                    t = np.clip(np.einsum("ijk,jk->ij", d, links) / norm2[part], 0., 1.)
+                    d -= t[..., None] * links
+                    gap = np.einsum("ijk,ijk->ij", d, d)
+                    upper = np.minimum(upper, np.maximum(gap[::2], gap[1::2]).min(axis=1))
+                    rows = np.arange(len(points))
+                    col = gap.argmin(axis=1)
+                    better = gap[rows, col] < nearest
+                    axis[better] = (j + col[better] + t[rows[better], col[better]]) * outer / len(segments)
+                    residual[better] = d[rows[better], col[better]]
+                    nearest = np.minimum(nearest, gap[rows, col])
+                self._record(ends[batch].ravel(), residual, axis)
+                upper = np.sqrt(upper)
+                if not np.isfinite(upper).all():
+                    return 0.
+                fits &= bool((upper <= clearance).all())
+                # Report within a nanometre, but certify the actual clearance
+                # even if that needs finer subdivision. Never add slack.
+                target = self.offset + 1.e-6
+                if self.offset <= clearance:
+                    target = min(clearance, target)
+                split[batch] = upper > target
+            # A reporting-only refinement must not revoke a proved fit.
+            # Every discarded chord was already inside the clearance.
+            certified |= fits
+            if not split.any():
+                return float(length) if self.offset <= clearance else 0.
+            # Limit work on degenerate or near-tangent inputs; exhaustion
+            # never certifies a fit. Allow at least the original facet count.
+            if split.sum() > max(4096, len(wire)):
+                break
+            mid = .5 * (left[split] + right[split])
+            left, right = np.vstack((left[split], mid)), np.vstack((mid, right[split]))
+            s, e = ends[split].T
+            m = .5 * (s + e)
+            ends = np.vstack((np.column_stack((s, m)), np.column_stack((m, e))))
+        return float(length) if certified and self.offset <= clearance else 0.
+
+
 def shared_length(wire, cath, clearance):
-    """Length inside both opening planes, or zero on an unresolved bore conflict.
+    """Length between opening planes, zero for any unresolved bore conflict."""
+    return _Bore(wire, cath, clearance).length
 
-    Clip every link separately. At a rim use that opening's centre even if
-    the shaft doubles back nearby. Within a link, two points in the same
-    segment capsule certify their whole chord (convexity). Bisect only the
-    chords that straddle a bend; fail closed at the resolution limit.
-    """
-    if len(wire) < 2 or len(cath) < 2 or np.any((np.diff(wire, axis=0)**2).sum(axis=1) < 1.e-12):
-        return 0.
-    segments = np.diff(cath, axis=0)
-    norm2 = (segments * segments).sum(axis=1)
-    if np.any(norm2 < 1e-12):
-        return 0.
-    planes = ((cath[0], segments[0]), (cath[-1], -segments[-1]))
-    wire, cath = _bore_path(wire, cath, clearance), _bore_path(cath)
-    segments = np.diff(cath, axis=0)
-    norm2 = (segments * segments).sum(axis=1)
-    if np.any(norm2 <= 0.):
-        return 0.
-    a, v = wire[:-1], np.diff(wire, axis=0)
-    lo, hi = np.zeros(len(a)), np.ones(len(a))
-    for center, inward in planes:
-        z = (wire - center) @ inward
-        dz = np.diff(z)
-        t = np.divide(-z[:-1], dz, out=np.zeros_like(dz), where=dz != 0)
-        if np.any(np.linalg.norm(wire[z == 0] - center, axis=1) > clearance):
-            return 0.
-        crosses = (dz != 0) & (t >= 0) & (t <= 1)
-        rim = a[crosses] + t[crosses, None] * v[crosses]
-        if np.any(np.linalg.norm(rim - center, axis=1) > clearance):
-            return 0.
-        lo = np.where(dz > 0, np.maximum(lo, t), lo)
-        hi = np.where(dz < 0, np.minimum(hi, t), hi)
-        hi[(dz == 0) & (z[:-1] < 0)] = -1
-    use = hi >= lo
-    left = a[use] + lo[use, None] * v[use]
-    right = a[use] + hi[use, None] * v[use]
-    length = np.linalg.norm(right - left, axis=1).sum()
 
-    def inside(points, start, stop):
-        d = points[:, None] - cath[start:stop]
-        links = segments[start:stop]
-        t = np.clip((d * links).sum(axis=2) / norm2[start:stop], 0., 1.)
-        return np.linalg.norm(d - t[..., None] * links, axis=2) <= clearance
-
-    # Bound both axes of the capsule comparison, even during bisection.
-    for _ in range(10):
-        split = np.ones(len(left), dtype=bool)
-        for i in range(0, len(left), 256):
-            batch = slice(i, i + 256)
-            seen = np.zeros((2, len(left[batch])), dtype=bool)
-            for j in range(0, len(segments), 256):
-                end = min(j + 256, len(segments))
-                lo_hit = inside(left[batch], j, end)
-                hi_hit = inside(right[batch], j, end)
-                seen[0] |= lo_hit.any(axis=1)
-                seen[1] |= hi_hit.any(axis=1)
-                split[batch] &= ~(lo_hit & hi_hit).any(axis=1)
-                if not split[batch].any():
-                    break
-            if not seen.all():
-                return 0.
-        if not split.any():
-            return float(length)
-        mid = .5 * (left[split] + right[split])
-        left, right = np.vstack((left[split], mid)), np.vstack((mid, right[split]))
-    return 0.
+def _project_motion(motion, normals, mobility):
+    """Remove separating motion without changing prescribed nodes or common drift."""
+    out = motion.copy()
+    response = normals * mobility[None, :, None]
+    denom = (normals * response).sum(axis=(1, 2))
+    mobile = denom > 0.
+    normals = normals[mobile]
+    response = response[mobile] / denom[mobile, None, None]
+    if not len(normals):
+        return out
+    # This tolerance is for the motion solve, not the geometric certificate.
+    tol = 64 * np.finfo(float).eps * max(1., np.abs(out).max())
+    for _ in range(64):
+        for normal, direction in zip(normals, response):
+            out -= max(0., np.sum(out * normal)) * direction
+        if (normals * out).sum(axis=(1, 2)).max() <= tol:
+            return out
+    # Nearly opposed constraints converge slowly. Remove their remaining
+    # relative normal motion together in mass-weighted coordinates.
+    scale = np.sqrt(mobility)[:, None]
+    matrix = (normals * scale).reshape(len(normals), -1)
+    residual = (normals * out).sum(axis=(1, 2))
+    correction = np.linalg.lstsq(matrix, residual, rcond=None)[0]
+    out -= scale * correction.reshape(out.shape)
+    if (normals * out).sum(axis=(1, 2)).max() <= tol:
+        return out
+    return None
 
 
 class PairedDrive:
     MIN_NODES = 10
 
+    # Model bound per free node: one maximum hand increment per solve.
+    MAX_CORRECTION_MM = .05
     spacing = SEGMENT_MM
 
     @staticmethod
@@ -212,8 +294,83 @@ class PairedDrive:
         return np.isfinite(sim.state_0.body_q.numpy()).all() and np.isfinite(sim.state_0.body_qd.numpy()).all()
 
     def _span(self, sim):
-        return shared_length(sim.body_positions().astype(float), sim.catheter_positions().astype(float),
-                             sim.solver.bore_clearance)
+        self.bore = _Bore(sim.body_positions(), sim.catheter_positions(), sim.solver.bore_clearance)
+        return self.bore.length
+
+    def _project(self, sim, idle=(False, False)):
+        """Resolve post-solve contact only, never a bad starting pose."""
+        limit = sim.solver.bore_clearance
+        ids = sim.bodies + sim.cath_bodies
+        nw = len(sim.bodies)
+        start = sim.state_0.body_q.numpy()[ids, :3]
+        trial = start.copy()
+        mobility = sim.model.body_inv_mass.numpy()[ids].astype(float)
+        mobility[[0, nw]] = 0.
+        bore = self.bore
+        constraints = []
+        for _ in range(48):
+            if not limit < bore.offset <= limit + 2 * self.MAX_CORRECTION_MM:
+                return False
+            # Linearize the worst contact at its material coordinates. The
+            # rods respond in opposite directions in inverse mass ratio.
+            weights = np.zeros(len(ids))
+            for base, last, s, sign in ((0, nw, bore.station, 1.), (nw, len(ids), bore.axis, -1.)):
+                i = min(int(s), last - base - 2)
+                t = s - i
+                weights[base+i:base+i+2] = sign * np.array([1. - t, t])
+            n = weights[:, None] * bore.delta / bore.offset
+            denom = weights @ (mobility * weights)
+            if not denom:
+                return False
+            # One cell diagonal per rod, inward only. The final check
+            # uses the stored float32 coordinates, without tolerance.
+            cell = np.linalg.norm(np.spacing(np.abs(trial[weights != 0])).max(axis=0))
+            gap = bore.offset - limit + 2 * cell
+            constraints.append((n, gap - np.sum(n * (trial - start)), n * mobility[:, None] / denom))
+            # At tight bends adjacent spans load opposite sides. Revisit
+            # their constraints together before reconstructing both arcs.
+            change = (trial - start).astype(float)
+            for _ in range(8):
+                for normal, depth, response in constraints:
+                    change -= max(0., depth + np.sum(normal * change)) * response
+            trial[:] = start + change
+            if np.linalg.norm(trial - start, axis=1).max() > self.MAX_CORRECTION_MM:
+                return False
+            bore = _Bore(trial[:nw], trial[nw:], limit)
+            if bore.length >= self.spacing:
+                break
+        else:
+            return False
+
+        state = sim.state_0
+        q, qd = state.body_q.numpy(), state.body_qd.numpy()
+        prev = sim.solver.body_q_prev
+        qp = prev.numpy()
+        # Cancel only *relative* separation from the axis. Translating the
+        # pair together must not load either rod. Mirror the velocity edit
+        # in the position history, without counting projection as motion.
+        velocity = qd[ids, :3].astype(float)
+        travel = start.astype(float) - qp[ids, :3]
+        normals = np.stack([n for n, _, _ in constraints])
+        # Quasi-static stops prescribe zero velocity, not fixed positions.
+        speed = mobility.copy()
+        for stopped, part in zip(idle, (slice(0, nw), slice(nw, None))):
+            if stopped:
+                speed[part] = 0.
+                velocity[part] = 0.
+        velocity = _project_motion(velocity, normals, speed)
+        travel = _project_motion(travel, normals, mobility)
+        if velocity is None or travel is None:
+            return False
+        moved = np.flatnonzero(mobility > 0.)
+        bodies = np.asarray(ids)[moved]
+        q[bodies, :3] = trial[moved]
+        qp[bodies, :3] = trial[moved] - travel[moved]
+        qd[bodies, :3] = velocity[moved]
+        state.body_q.assign(q)
+        state.body_qd.assign(qd)
+        prev.assign(qp)
+        return True
 
     def _rail(self, env, i, pos, guide, piece):
         # Drive only the hand. A single substep needs at most the next
@@ -279,13 +436,20 @@ class PairedDrive:
         peaks = np.zeros(2)
         loads = np.zeros(2)
         totals = dict(load=0., pressure=0., impulse=0., sum=0., drag=0., samples=0, elapsed=0.)
+        totals.update(offset=0., trial=0.)
         conflict = False
+        idle = [False, False]
         for k in range(n + 1):
             if not self._finite(sim):
                 return self._failed(env, peaks, loads, totals)
             pen = np.array([env._contain(), env._contain(catheter=True)])
             peaks = np.maximum(peaks, pen)
             span = self._span(sim)
+            totals["trial"] = max(totals["trial"], self.bore.offset)
+            if k and not span and self._project(sim, idle):
+                peaks = np.maximum(peaks, [env._contain(), env._contain(catheter=True)])
+                span = self._span(sim)
+            totals["offset"] = max(totals["offset"], self.bore.offset)
             if span < self.spacing:
                 conflict = True
                 break
@@ -351,7 +515,8 @@ class PairedDrive:
                     del self.paths[i][keep[i]:]
                 if moves[i]:
                     self.paths[i].append(sim.state_0.body_q.numpy()[ids[0], :3].astype(float))
-                if env.quasi_static and not moves[i] and not twists[i]:
+                idle[i] = env.quasi_static and not moves[i] and not twists[i]
+                if idle[i]:
                     self._stop(env, i)
             loads = np.maximum(loads, sim.solver.rod_loads().max(axis=1))
             env._accumulate_wall(totals)
@@ -385,4 +550,6 @@ class PairedDrive:
                               tip_mm=float(self.tip if i else env._tip_s))
         # Equal-duration solves. A stopped action can end before its first solve.
         info["wire"]["advance_force_n"] = device_force_n(totals["drag"] / max(1, totals["samples"]))
+        info["wire"]["bore_offset_mm"] = totals["offset"]
+        info["wire"]["trial_offset_mm"] = totals["trial"]
         info["dt_s"] = totals["elapsed"]
