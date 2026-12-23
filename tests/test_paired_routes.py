@@ -57,7 +57,7 @@ def test_pair_enters_branch(route, edge, status, tmp_path):
     assert not any(f["unsafe"] for f in replay["frames"])
     assert report["peak_advance_n"] > 0
     for rod in ("wire", "catheter"):
-        assert report[rod + "_overlap_mm"] <= .3
+        assert report[rod + "_overlap_mm"] == 0.
         assert round(report[rod + "_wall_n"], 5) == max(
             frame[rod]["wall_n"] for frame in replay["frames"])
     if status == "parked":
@@ -79,7 +79,9 @@ def test_bore_stop_does_not_count_as_a_reach():
     assert replay["access"]["status"] == "bore stop"
     assert replay["access"]["shared_mm"] < 2.
     assert replay["frames"][-1]["unsafe"]
-    assert replay["access"]["peak_advance_n"] == replay["frames"][-1]["wire"]["advance_force_n"]
+    pushes = [f["wire"]["advance_force_n"] for f in replay["frames"] if f["action"][0] > 0]
+    assert len(pushes) > 1
+    assert replay["access"]["peak_advance_n"] == max(pushes)
 
 
 def test_existing_output_refused_before_running(tmp_path, monkeypatch):

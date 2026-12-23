@@ -251,7 +251,7 @@ def test_paired_advance_matches_the_sheet():
     assert not info["unsafe"] and not info.get("diverged") and not info["off_route"]
     assert info["dt_s"] == pytest.approx(.05)
     measured = _row(wire_sheet("micro"), "insertion_force_n")["lumen"]
-    assert measured == .018
+    assert measured == .016
     assert info["wire"]["advance_force_n"] == pytest.approx(measured, abs=.0005)
 
 

@@ -257,7 +257,7 @@ def wire_sheet(wire: str) -> dict:
             "the hand turns the simulated wire 30 mm from its tip, so twist arrives without the "
             "lag a full-length wire shows")
         # Rounded CPU reading. test_paired_advance_matches_the_sheet reruns the stroke.
-        row("insertion_force_n", "Force to advance through a microcatheter", .018, "N",
+        row("insertion_force_n", "Force to advance through a microcatheter", .016, "N",
             "simulation", _published("insertion_force_n", wire),
             "mean bore drag on head-neck-cta, left internal carotid toward right anterior cerebral "
             "artery, first 1 mm push in 50 ms (straight profile, coefficient 0.1, model parameter); "
