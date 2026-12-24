@@ -31,6 +31,10 @@ def digest(obj):
 
 
 def read(path):
+    return read_with_hash(path)[0]
+
+
+def read_with_hash(path):
     def unique(pairs):
         result = dict(pairs)
         if len(result) != len(pairs):
@@ -47,7 +51,7 @@ def read(path):
         raise ValueError("input exceeds byte limit")
     obj = json.loads(data, object_pairs_hook=unique)
     digest(obj)  # refuse nonfinite nested data, including command-only fields
-    return obj
+    return obj, hashlib.sha256(data).hexdigest()
 
 
 def write(path, obj):
@@ -59,7 +63,10 @@ def write(path, obj):
 
 
 def plan_at(root):
-    plan = read(root / "plan.json")
+    return validate_plan(read(root / "plan.json"))
+
+
+def validate_plan(plan):
     if not isinstance(plan, dict) or plan.get("method") != METHOD:
         raise ValueError("unsupported frozen method")
     seen = set()
@@ -288,6 +295,7 @@ def evaluate(root, frozen_hash):
         holdouts.append((run, rec))
     out = root / "evaluation"
     out.mkdir(mode=0o700)  # fresh only; incomplete folders lack complete.json
+    summaries = []
     for run, rec in holdouts:
         default = simulate(run)
         simulated = simulate(run, fit["parameters"]) if fit["parameters"] else default
@@ -333,7 +341,30 @@ def evaluate(root, frozen_hash):
         write(out / (rec["run_id"] + ".json"), report)
         with (out / (rec["run_id"] + ".html")).open("x") as f:
             f.write(render(report))
+        summaries.append(dict(source=rec, provenance=meta["provenance"], samples=len(rows),
+                              default=default_metrics["matched_xy_errors"],
+                              fitted=metrics["matched_xy_errors"]))
     write(out / "complete.json", dict(plan=digest(plan), fit=frozen_hash, holdout=plan["holdout"]))
+    return fit, summaries
+
+
+def calibrate_device(root):
+    """Export from the verified in-memory results, never re-open a scored maneuver."""
+    from lumen import __version__
+
+    if any(os.path.lexists(root / name) for name in ("fit.json", "evaluation")):
+        raise ValueError("expected a fresh study without fit.json or evaluation")
+    frozen = calibrate(root)
+    print("Fit SHA-256:", frozen, flush=True)
+    fit, holdout = evaluate(root, frozen)
+    device = dict(lumen_version=__version__, fit_sha256=frozen, fit=fit, holdout=holdout)
+    device["sha256"] = digest(device)
+    # The extra dot cannot occur in a run ID.
+    path = root / "evaluation" / "fitted.device.json"
+    if len(json.dumps(device, indent=1)) + 2 > MAX_BYTES:
+        raise ValueError("device file exceeds byte limit")
+    write(path, device)
+    return path
 
 
 def main(argv=None):

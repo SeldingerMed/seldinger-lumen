@@ -218,7 +218,7 @@ Use `draw_physics=True` to [vary friction and stiffness and replay the same draw
 
 Agents can drive the wire and catheter separately on [three unranked tasks](docs/AGENT.md#two-devices-unranked). To plug in an agent or a frontier model (tools, fluoroscopy frames, MCP, a zero-shot benchmark with a spending cap), see [Agents](docs/AGENT.md).
 
-[Phantom replay](docs/PHANTOM_REPLAY.md) fits friction and wire stiffness from planar tip tracks, then compares the fit with defaults on separate runs. The worked example uses synthetic recordings.
+[Calibrate your own device](docs/PHANTOM_REPLAY.md#calibrate-your-own-device) with `lumen calibrate --from-recording STUDY`. Lumen fits friction and wire stiffness from planar tip tracks, checks them on separate runs and saves a device file for navigation and replay. The worked example uses synthetic recordings.
 
 For parameterized physical DSA visual stressors (motion subtraction halos, graph-propagated contrast bolus, coil/device clutter, pinhole perspective, detector physics) and real-DSA distribution calibration, see [DSA visual stressors](docs/DSA_STRESS.md).
 

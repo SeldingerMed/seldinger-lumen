@@ -172,7 +172,11 @@ def _run(env, route, technique):
     return replay
 
 
-def make_env(route, technique=None, *, max_steps=None):
+def uses_microwire(route):
+    return ROUTES[route][2] != "chaperon-5f"
+
+
+def make_env(route, technique=None, *, max_steps=None, device_file=None):
     """Build a fixed route. No auto-parking of a virtual guide on either CTA."""
     from lumen import cases
     from lumen.envs.tree_nav import TreeNavEnv
@@ -180,10 +184,12 @@ def make_env(route, technique=None, *, max_steps=None):
 
     anatomy, target, catheter, default = ROUTES[route]
     technique = technique or default
-    micro = catheter != "chaperon-5f"
+    micro = uses_microwire(route)
     options = dict(device="cpu", tip_deg=0., terminate_on_unsafe=True, catheter=catheter,
                    wire="micro" if micro else "0.035", device_radius_mm=.178 if micro else None,
                    wire_nodes=TECHNIQUES[technique].nodes, max_steps=2000 if route == "aorta" else 400)
+    if device_file is not None:
+        options["device_file"] = device_file
     if max_steps is not None:
         options["max_steps"] = max_steps
     if route == "arch":

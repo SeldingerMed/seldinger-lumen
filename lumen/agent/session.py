@@ -152,15 +152,15 @@ class AgentTask:
                 "AP image. Use set_view to separate overlapping vessels. Watch both wall forces. "
                 "Use finish to give your verdict or stop. Keep the wire ahead. " + goal)
 
-    def make_env(self):
+    def make_env(self, *, device_file=None):
         if self.pair_route:
             from lumen.experiments.paired_routes import make_env
 
-            return make_env(self.pair_route, max_steps=self.max_steps)
+            return make_env(self.pair_route, max_steps=self.max_steps, device_file=device_file)
         from lumen import cases
 
         return cases.make_env(self.case, self.target, max_steps=self.max_steps,
-                              max_insertion=2.0)
+                              max_insertion=2.0, device_file=device_file)
 
 
 @dataclass
@@ -178,11 +178,14 @@ class Episode:
     start_image_sha256: str | None = None
     final_image_sha256: str | None = None
     digest: str = ""
+    device_sha256: str | None = None
 
     def to_dict(self) -> dict:
         out = {"task": self.task, "agent": self.agent, "protocol": self.protocol,
                "calls": self.calls, "actions": self.actions, "outcome": self.outcome,
                "usage": self.usage, "digest": self.digest}
+        if self.device_sha256 is not None:
+            out["device_sha256"] = self.device_sha256
         if self.stress is not None:
             out["stress"] = self.stress
         if self.frame_size is not None:
@@ -202,7 +205,8 @@ def episode_digest(task: str, actions: list, outcome: dict, calls: list | None =
                    usage: dict | None = None, agent: str = "",
                    stress: dict | None = None, frame_size: int | None = None,
                    start_image_sha256: str | None = None,
-                   final_image_sha256: str | None = None) -> str:
+                   final_image_sha256: str | None = None,
+                   device_sha256: str | None = None) -> str:
     """SHA-256 over the task, the simulator actions, the tool calls, the judged outcome, the
     usage (tokens and cost) and any active visual-stress metadata.
 
@@ -216,6 +220,8 @@ def episode_digest(task: str, actions: list, outcome: dict, calls: list | None =
     payload = {"protocol": AGENT_PROTOCOL, "task": task, "agent": agent,
                "actions": actions,
                "calls": calls or [], "outcome": judged, "usage": usage or {}}
+    if device_sha256 is not None:
+        payload["device_sha256"] = device_sha256
     if stress is not None:
         payload["stress"] = stress
     if frame_size is not None:
@@ -257,6 +263,7 @@ class Session:
         self.episode = Episode(
             task=task.name,
             agent=agent,
+            device_sha256=getattr(self.env, "device_sha256", None),
             stress=None if self._stress.is_identity else self._stress.to_dict(),
             frame_size=None if self._stress.is_identity else int(size),
         )
@@ -566,7 +573,7 @@ class Session:
         e.digest = episode_digest(self.task.name, e.actions, e.outcome, e.calls, e.usage,
                                   e.agent, stress=e.stress, frame_size=e.frame_size,
                                   start_image_sha256=e.start_image_sha256,
-                                  final_image_sha256=e.final_image_sha256)
+                                  final_image_sha256=e.final_image_sha256, device_sha256=e.device_sha256)
 
     def record_usage(self, usage: dict):
         """Attach the run's token and cost record to the finished episode and re-seal it."""
@@ -592,7 +599,7 @@ def _claim(calls: list):
     return None
 
 
-def verify_episode(episode: dict, task: AgentTask, env=None) -> dict:
+def verify_episode(episode: dict, task: AgentTask, env=None, *, device_file=None) -> dict:
     """Replay an episode without the agent and recompute every judged field that the board
     ranks on: reached, safe, steps, overlap, progress and the claim. When visual stress is
     recorded with tool calls, also replays the stressed ``Session`` rendering and verifies
@@ -627,12 +634,26 @@ def verify_episode(episode: dict, task: AgentTask, env=None) -> dict:
                       str(episode.get("agent", "")), stress=stress_data,
                       frame_size=frame_size,
                       start_image_sha256=start_hash,
-                      final_image_sha256=final_hash) != episode.get("digest"):
+                      final_image_sha256=final_hash,
+                      device_sha256=episode.get("device_sha256")) != episode.get("digest"):
         errors.append("the digest does not match the recorded agent, actions, calls, outcome, "
-                      "usage and stress")
+                      "usage, stress and device")
     if errors:
         return {"ok": False, "errors": errors}
 
+    if device_file is not None or "device_sha256" in episode or getattr(env, "device_sha256", None) is not None:
+        from lumen.calibrated_device import check_binding, load_device
+
+        try:
+            if device_file is not None:
+                if env is not None:
+                    raise ValueError("supply a device file or an environment, not both")
+                check_binding(episode, load_device(device_file)[1])
+                env = task.make_env(device_file=device_file)
+            # Compare again with the bytes the solver actually loaded, including injected envs.
+            check_binding(episode, getattr(env, "device_sha256", None))
+        except ValueError as exc:
+            return {"ok": False, "errors": [str(exc)]}
     if resolved_stress is not None and frame_size is None:
         return {"ok": False, "errors": ["stressed episode is missing frame_size"]}
     if resolved_stress is not None or task.pair_route:
