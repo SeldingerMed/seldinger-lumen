@@ -170,6 +170,65 @@ CATHETER_SPECS = {
 SL10_EI_NMM2 = .425 * 2.5
 
 
+# Qiu (2023), Table 1, intermediate guide distal EI, N cm^2 converted to N mm^2.
+# Transfer only the relative spread, not these absolute EIs, to other catheters.
+GUIDE_EI_NMM2 = {"071 Rist": 27., "079 Rist": 35., "071 Benchmark": 28.,
+                 "AXS Catalyst 5": 24., "6F SOFIA": 8.}
+# Zhao et al. (2026), doi:10.1299/jamdsm.2026jamdsm0014. Coated wire on PTFE:
+# approximate heparinized minimum and low-speed saline value, not insertion forces.
+BORE_PROXY = (.003, .1)
+
+
+def parameter_ranges(wire: str, *, paired: bool = False) -> dict[str, tuple[float, float]]:
+    """Published anchors for episode draws. Scales multiply the configured bend profile."""
+    from statistics import median
+
+    quantity = "tip_buckle_10mm_n" if wire == "micro" else "distal_ei_nmm2"
+    rows = {row["quantity"]: row for row in wire_sheet(wire)["rows"]}
+    ref = rows[quantity]["lumen"]
+    scales = [entry["value"] / ref for entry in rows[quantity]["published"]]
+    lo, hi = rows["wall_friction"]["published"][0]["value"]
+    ranges = {"wall_friction": (lo, hi), "wire_scale": (min(scales), max(scales))}
+    if paired:
+        ei = GUIDE_EI_NMM2.values()
+        ranges["bore_friction"] = BORE_PROXY
+        ranges["catheter_scale"] = (min(ei) / median(ei), max(ei) / median(ei))
+    return ranges
+
+
+def draw_ranges(option, wire: str, *, paired: bool) -> dict[str, tuple[float, float]]:
+    """Validate an explicit subset in canonical order, independent of JSON key order."""
+    from numbers import Real
+
+    bounds = parameter_ranges(wire, paired=paired)
+    if option is True:
+        return bounds
+    if not isinstance(option, dict) or not option or option.keys() - bounds.keys():
+        raise ValueError(f"draw_physics needs True, False or ranges for {list(bounds)}")
+    limits = {}
+    for name, (lo, hi) in bounds.items():
+        if name not in option:
+            continue
+        pair = option[name]
+        if not (isinstance(pair, (list, tuple)) and len(pair) == 2
+                and all(isinstance(x, Real) and not isinstance(x, bool) for x in pair)
+                and lo <= pair[0] <= pair[1] <= hi):
+            raise ValueError(f"draw_physics {name}: expected [low, high] within [{lo}, {hi}]")
+        limits[name] = (float(pair[0]), float(pair[1]))
+    return limits
+
+
+def sample_parameters(ranges, seed):
+    """Draw in canonical order from validated ranges and return the next episode seed."""
+    import numpy as np
+
+    if not isinstance(seed, (int, np.integer)) or isinstance(seed, bool) or seed < 0:
+        raise ValueError("physics seed must be a non-negative integer")
+    rng = np.random.default_rng(int(seed))
+    values = {k: rng.uniform(*interval) for k, interval in ranges.items()}
+    return values, int(rng.integers(2**53))
+
+
 def catheter_sheet(catheter: str) -> dict:
     """The straight-rest distal section used by paired TreeNavEnv, not a full shaft."""
     from lumen.catheter import CATHETERS
