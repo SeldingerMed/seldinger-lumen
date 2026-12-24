@@ -149,6 +149,19 @@ def test_frozen_estimates_cannot_disagree_with_status(tmp_path):
     path = tmp_path / "fit.json"
     fit = pr.read(path)
     assert "bore_friction" not in fit["identifiability"]
+    for patch in (
+        dict(bounds={}),
+        dict(sigma_mm=0.5),
+        dict(translation_mm=[4, 4]),
+        dict(identifiability={k: dict(status="invalid") for k in fit["identifiability"]}),
+        dict(
+            parameters={"wire_scale": 1.05},
+            identifiability=fit["identifiability"]
+            | {"wire_scale": dict(status="identified", gap_mm2=1.0)},
+        ),
+    ):
+        with pytest.raises(ValueError, match="inconsistent frozen"):
+            pr._check_fit(fit | patch, False)
     fit["parameters"]["wall_friction"] = 0.02
     path.unlink()
     pr.write(path, fit)
@@ -188,3 +201,56 @@ def test_wire_only_recovers_without_bore():
     estimates, report = fit.identify([(run, fit.simulate(run))])
     assert estimates == truth, report
     assert "bore_friction" not in report
+
+
+@pytest.mark.parametrize("n", [6, 501, 3001])
+def test_same_noisy_observations_give_zero_gap_for_identical_paths(monkeypatch, n):
+    from lumen.experiments import phantom_fit as fit
+
+    # Every candidate sees the *same* camera errors, not a fresh draw.
+    path = [dict(wire=[math.sin(i / 20), 17.0], catheter=[0.0, 14.0]) for i in range(n)]
+    rng = np.random.default_rng(51)
+    rows = [
+        dict(
+            catheter=[0, 0],
+            measured_xy={k: rng.normal(xy, fit.SIGMA_MM).tolist() for k, xy in state.items()},
+        )
+        for state in path
+    ]
+    run = dict(rows=rows)
+    monkeypatch.setattr(fit, "simulate", lambda run, parameters: path)
+    loss, dof = fit._loss(run, path)
+    assert dof == 4 * (n - 1) and loss > 9 * fit.SIGMA_MM**2
+    estimates, report = fit.identify([(run, path)])
+    assert estimates == {}
+    assert report == {k: dict(status="unidentified", gap_mm2=0.0) for k in TRUTH}
+    assert fit._loss(dict(rows=rows[:5]), path[:5]) == (0.0, 0)
+
+
+def test_bad_residual_with_a_clear_winner_returns_no_scale(monkeypatch):
+    from lumen.experiments import phantom_fit as fit
+    from lumen.experiments.phantom_capture import synthetic_run
+
+    run = synthetic_run("bad", "rec", n=8)
+
+    def wrong_shape(run, parameters):
+        return [
+            dict(wire=[i * parameters["wire_scale"], 17.0 + (-1) ** i], catheter=None)
+            for i in range(len(run["rows"]))
+        ]
+
+    monkeypatch.setattr(fit, "simulate", wrong_shape)
+    estimates, report = fit.identify([(run, wrong_shape(run, solver.DEFAULTS))])
+    assert not estimates and report["wire_scale"]["status"] == "poor_fit"
+
+
+def test_grid_includes_bounds_and_defaults_but_no_nonfinite_inputs():
+    from lumen.experiments.phantom_fit import grid
+
+    for name, (lo, hi) in solver.bounds(True).items():
+        assert {lo, hi, solver.DEFAULTS[name]} <= set(grid(True)[name])
+        for v in grid(True)[name]:
+            solver.validate_parameters({name: v}, True)
+        for v in (math.nan, math.inf, -math.inf):
+            with pytest.raises(ValueError, match="phantom parameter"):
+                solver.validate_parameters({name: v}, True)

@@ -81,11 +81,11 @@ tracks. The solver does not yet predict matching sensor readings.
 
 Keep the row keys, units map and inlet channel unchanged. Two optional
 objects at the top of the run file share its permissions and source hash.
-Omit them when unavailable. Each must carry the run's `recording_id`.
+Omit them when unavailable rather than writing null. Each must carry the run's `recording_id`.
 
-- `bend_test`: include the sensor fields below and `free_length_mm`,
-  `load_position_mm`, `deflection_position_mm` (both positions along the
-  free span from the clamp), `load_n` (signed nonzero transverse load),
+- `bend_test`: include the sensor fields below and a positive `free_length_mm`,
+  `load_position_mm`, `deflection_position_mm` (both positions greater
+  than zero and at most the free length, measured from the clamp), `load_n` (signed nonzero transverse load),
   `orientation`, `deflection_mm` from the unloaded pose and `t_s` on the
   run clock within the recorded interval.
 - `feed_forces`: include `tools`, an object keyed by `wire` and, for paired
@@ -145,7 +145,9 @@ settings, not instrument specifications or confidence intervals:
 - Assume 0.05 mm noise per coordinate. For each parameter, compare the best
   total loss with the best loss at any other grid value, allowing the other
   parameters to change. A gap at most nine times the noise variance means
-  `unidentified`. A larger gap with residual RMS above twice the noise
+  `unidentified`. All candidates see the same measurements. For identical
+  predicted paths the two losses cancel exactly, even on long noisy tracks.
+  This threshold compares total losses, not mean errors. A larger gap with residual RMS above twice the noise
   means `poor_fit`. RMS counts two coordinates per matched sample after
   removing one sample per centered track.
 - Only `identified` values enter `fit.json` under `parameters`. The rest
@@ -157,7 +159,7 @@ settings, not instrument specifications or confidence intervals:
   recovery example run `python -m pytest -q tests/test_phantom_fit.py`.
   The paired test generates calibration with `synthetic_track` at wall
   friction 0.039, wire scale 1.36 and bore friction 0.008. Absolute test
-  tolerances are 0.003, 0.06 and 0.012 respectively. It freezes the fit
+  tolerances for this off-grid example are 0.003, 0.06 and 0.012 respectively. It freezes the fit
   before generating a different motion with independent camera noise.
 
 Each holdout JSON gives `default_metrics` and fitted `metrics`. Read
