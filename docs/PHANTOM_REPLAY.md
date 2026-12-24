@@ -20,9 +20,8 @@ Open `evaluation/hold01.html` for the time-aligned table. The JSON beside it inc
 ## Recording for a friction and stiffness fit
 
 Record what went into the phantom and what moved at the far end on the
-same clock. A video gives only the second half. The current fit corrects
-position at reset; the following protocol reserves the measurements needed
-for a later dynamics fit. Only synthetic recordings have been replayed here.
+same clock. A video gives only the second half. The fit uses measured motion and tip positions. It also
+corrects the camera origin at reset. Only synthetic recordings have been replayed here.
 
 ### Run file and sampling
 
@@ -67,11 +66,10 @@ Use the checklist above. Each run is a JSON object with `metadata` and a
 
 ### Which runs distinguish the parameters?
 
-These are proposed calibration tests. Today the replay cannot vary these
-parameters or predict matched sensor readings. The fit will need to scale
-the reference wire stiffness profile, use one wall coefficient for sliding
-along and across the wire, and vary internal friction separately. Compare
-loads only after adding solver outputs for the corresponding sensor sites.
+The replay varies the reference wire stiffness, one wall coefficient for
+sliding along and across the wire, and internal friction for paired runs.
+These proposed bench checks can distinguish physical causes of similar tip
+tracks. The solver does not yet predict matching sensor readings.
 
 | Parameter | Calibration maneuver | Measurement to compare |
 |---|---|---|
@@ -79,27 +77,27 @@ loads only after adding solver outputs for the corresponding sensor sites.
 | Wall friction coefficient | With stiffness constrained, advance and withdraw the wire alone through the same bend. Include a low-contact reference to measure background drag. | Compare signed inlet reaction and tip lag on opposite passes at matched insertion and speed. Account for normal loading; axial resistance in N is not a coefficient. |
 | Wire-in-catheter friction | Hold the catheter fixed, slide and reverse the wire inside it, then compare with both moving together. Control curvature, exposed length and external contact. | Use measured relative travel and both tips. Compare wire feed force at matched speed against a drive-only baseline. A combined inlet reading can miss equal and opposite internal forces. |
 
-### Schema changes for A2.2 (not available today)
+### Optional load records
 
-Today's run JSON has no defined fields for bend tests or per-tool feed
-forces. Keep both records below in the private capture log, keyed by
-`recording_id` and tool ID. Include units, sensor site, positive direction,
-tare, calibration ID and timestamps in seconds on the run clock. Keep the
-same split and access restrictions as the source recording. Do not put
-transverse load or individual feed force in `inlet_force_n`, `command` or
-extra run fields. Leave the row keys and units map unchanged.
+Keep the row keys, units map and inlet channel unchanged. Two optional
+objects at the top of the run file share its permissions and source hash.
+Omit them when unavailable. Each must carry the run's `recording_id`.
 
-A2.2 should validate these optional records, bind calibration log hashes
-into a new fit method and keep existing run files readable:
+- `bend_test`: include the sensor fields below and `free_length_mm`,
+  `load_position_mm`, `deflection_position_mm` (both positions along the
+  free span from the clamp), `load_n` (signed nonzero transverse load),
+  `orientation`, `deflection_mm` from the unloaded pose and `t_s` on the
+  run clock within the recorded interval.
+- `feed_forces`: include `tools`, an object keyed by `wire` and, for paired
+  runs, `catheter`. Each tool needs the sensor fields, a distinct
+  `baseline_recording_id` for the drive-only run and `samples` in row order.
+  Each sample has the exact row `t_s` and signed `force_n` or null for a gap.
 
-- For an independent bend test, store free length, load position and
-  deflection from the unloaded pose in mm, transverse load in N, fixture
-  orientation, and sensor calibration ID. Keep this test separate from
-  fork replay.
-- For paired sliding, record synchronized per-tool axial feed forces in N
-  (null when missing), with site, positive direction, tare, calibration ID
-  and baseline run reference. Preserve the single inlet channel unchanged.
-  Wall load is not a substitute for either measurement.
+Sensor fields: `tool_id` from the run, `site` (not `inlet_axial`),
+`positive_direction`, `tare_n`, `calibration_id` and `calibration_sha256`
+(64 lowercase hex digits). Keep the original calibration file privately.
+Admission checks the reference format, not the certificate itself.
+Neither channel enters the trajectory fit.
 
 ### Calibration and holdout
 
@@ -122,7 +120,50 @@ python -m lumen.experiments.phantom_replay calibrate "$WORK/study"
 python -m lumen.experiments.phantom_replay evaluate "$WORK/study" --fit-sha256 "$FIT_SHA"
 ```
 
-Calibration opens only the assigned calibration files. The sole fit is a shared 2-D translation: mean measured minus simulated **wire reset endpoint**, with one vote per complete calibration run; any reset residual above 5 mm is refused. No dynamics, scale, rotation, time shift or thresholds are fitted. `fit.json` binds the method, split and calibration input digests. Evaluation checks the frozen digest and calibration inputs, then checks holdout identities and motion fingerprints before writing a fresh `evaluation/`. No pooling of calibration and holdout scores. A directory without `complete.json` is not a completed evaluation. Preserve failed outputs; use a fresh workspace for an authorized rerun, not repeated tuning on the same holdout.
+Calibration opens only the assigned calibration files. Both comparisons use the same 2-D translation: mean measured minus default simulated **wire reset endpoint**, with one vote per complete calibration run; any reset residual above 5 mm is refused. No camera scale, rotation, time shift or thresholds are fitted. `fit.json` binds the method, split and calibration input digests. Evaluation checks the frozen digest and calibration inputs, then checks holdout identities and motion fingerprints before writing a fresh `evaluation/`. No pooling of calibration and holdout scores. A directory without `complete.json` is not a completed evaluation. Preserve failed outputs; use a fresh workspace for an authorized rerun, not repeated tuning on the same holdout.
+
+### How the fit chooses values
+
+Use `lumen-phantom/2:left-fork:tip-grid` in the plan. Run files keep their
+format. Start a new study rather than relabel a version 1 fit. The paired
+fork now uses the same graded micro wire and wall friction as the single
+wire, with the straight catheter's bore friction. The earlier paired fork
+used the bare solver defaults. Catheter stiffness stays fixed.
+
+The grid uses [the micro profile ranges](WIRE_DATA.md): wall endpoints and
+default, wire scale endpoints, 1 and the midpoint from 1 to the upper bound
+rounded to two decimals. A pair adds five logarithmically spaced bore
+coefficients including both endpoints. That makes 12 replays per wire run
+or 60 per pair. A solver refusal stops calibration.
+
+For each tool and run with at least six matched samples, subtract the mean
+XY residual and sum squared distances. This scores trajectory shape without
+letting a constant camera offset choose the friction. Evaluation uses the
+frozen reset correction instead, without centering. The following are model
+settings, not instrument specifications or confidence intervals:
+
+- Assume 0.05 mm noise per coordinate. For each parameter, compare the best
+  total loss with the best loss at any other grid value, allowing the other
+  parameters to change. A gap at most nine times the noise variance means
+  `unidentified`. A larger gap with residual RMS above twice the noise
+  means `poor_fit`. RMS counts two coordinates per matched sample after
+  removing one sample per centered track.
+- Only `identified` values enter `fit.json` under `parameters`. The rest
+  keep defaults. If that combination exceeds either the RMS limit or the
+  best loss plus nine noise variances, withhold all estimates. The
+  `identifiability` entries give statuses and gaps in mm². Separation on
+  this grid does not establish a unique physical coefficient.
+- The five-row demo exercises the missing-information path. For a noisy
+  recovery example run `python -m pytest -q tests/test_phantom_fit.py`.
+  The paired test generates calibration with `synthetic_track` at wall
+  friction 0.039, wire scale 1.36 and bore friction 0.008. Absolute test
+  tolerances are 0.003, 0.06 and 0.012 respectively. It freezes the fit
+  before generating a different motion with independent camera noise.
+
+Each holdout JSON gives `default_metrics` and fitted `metrics`. Read
+`matched_xy_errors` for the count and mean distance per tool. The HTML
+shows both means and the fraction of matched samples. A missing estimate
+is not a measured default.
 
 ## What the comparison means
 

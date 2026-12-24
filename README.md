@@ -218,7 +218,7 @@ Use `draw_physics=True` to [vary friction and stiffness and replay the same draw
 
 Agents can drive the wire and catheter separately on [three unranked tasks](docs/AGENT.md#two-devices-unranked). To plug in an agent or a frontier model (tools, fluoroscopy frames, MCP, a zero-shot benchmark with a spending cap), see [Agents](docs/AGENT.md).
 
-For offline measured-input phantom replay, including a runnable synthetic example and the capture/export checklist, see [Phantom replay](docs/PHANTOM_REPLAY.md).
+[Phantom replay](docs/PHANTOM_REPLAY.md) fits friction and wire stiffness from planar tip tracks, then compares the fit with defaults on separate runs. The worked example uses synthetic recordings.
 
 For parameterized physical DSA visual stressors (motion subtraction halos, graph-propagated contrast bolus, coil/device clutter, pinhole perspective, detector physics) and real-DSA distribution calibration, see [DSA visual stressors](docs/DSA_STRESS.md).
 

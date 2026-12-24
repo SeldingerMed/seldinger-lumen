@@ -16,9 +16,10 @@ from lumen.data.schema import Step
 from lumen.deployment import BenchTraceMetadata
 from lumen.experiments.phantom_capture import admit, synthetic_run, normalized_homography
 from lumen.experiments.phantom_metrics import compare
-from lumen.experiments.phantom_solver import convert_samples, replay
+from lumen.experiments.phantom_solver import convert_samples, bounds, validate_parameters
+from lumen.experiments.phantom_fit import grid, identify, simulate, SIGMA_MM
 
-METHOD = "lumen-phantom/1:left-fork:mean-wire-reset-translation"
+METHOD = "lumen-phantom/2:left-fork:tip-grid"
 TOOLS = ("wire", "catheter")
 MAX_BYTES = 8 * 1024 * 1024
 
@@ -117,10 +118,6 @@ def distinct(records):
         raise ValueError("incompatible calibration, provenance or phantom")
 
 
-def simulate(run):
-    return replay(run["rows"], run["metadata"]["signs"])
-
-
 def joined(run, simulation, translation):
     rows = []
     for raw, step in zip(run["rows"], simulation, strict=True):
@@ -152,12 +149,13 @@ def joined(run, simulation, translation):
 
 def calibrate(root):
     plan = plan_at(root)
-    records, offsets, reports = [], [], {}
+    records, offsets, reports, trials = [], [], {}, []
     for run_id in plan["calibration"]:  # never open a holdout during fitting
         run, rec = trial(root, run_id)
         records.append(rec)
         distinct(records)
         sim = simulate(run)
+        trials.append((run, sim))
         tip = run["rows"][0]["measured_xy"]["wire"]
         if tip is None:
             raise ValueError("missing visible calibration reset wire tip")
@@ -167,14 +165,21 @@ def calibrate(root):
         offsets.append(delta)
         metrics = joined(run, sim, [0, 0])[1]
         reports[run_id] = {k: v for k, v in metrics.items() if k != "discrepancies"}
+    parameters, identifiability = identify(trials)
     fit = dict(
         method=METHOD,
+        parameters=parameters,
+        identifiability=identifiability,
+        bounds=bounds("bore_friction" in identifiability),
+        sigma_mm=SIGMA_MM,
         plan=digest(plan),
         records=records,
         translation_mm=[sum(axis) / len(offsets) for axis in zip(*offsets)],
         calibration_metrics_before_fit=reports,
     )
     write(root / "fit.json", fit)
+    for name, info in identifiability.items():
+        print(f"{name}: {parameters.get(name, info['status'])}")
     return digest(fit)
 
 
@@ -190,9 +195,27 @@ def render(report):
         + (esc(summary) if summary else "none identifiable from matched observations")
         + "</p>",
         "<p>Coordinates in registered camera-plane mm. Null means not measured or not modeled, not zero.</p>",
+        "<h2>Mean tip error</h2><table><tr><th>Tool</th><th>Matched</th>"
+        "<th>Default (mm)</th><th>Fitted (mm)</th></tr>",
+    ]
+    for tool in TOOLS:
+        default, fitted = [
+            report[key]["matched_xy_errors"][tool] for key in ("default_metrics", "metrics")
+        ]
+        parts.append(f"<tr><th>{tool}</th><td>{fitted['count']}/{len(report['rows'])}</td>")
+        for data in (default, fitted):
+            value = data["mean_mm"]
+            parts.append("<td>not available</td>" if value is None else f"<td>{value:.4f}</td>")
+        parts.append("</tr>")
+    parts.append("</table><h2>Calibration</h2><ul>")
+    for name, info in report["identifiability"].items():
+        result = report["parameters"].get(name, info["status"])
+        parts.append(f"<li>{html.escape(name)}: {esc(result)}</li>")
+    parts.append("</ul>")
+    parts.append(
         "<table><caption>Synchronized replay</caption><tr><th>Time (s)</th><th>Tool</th>"
         "<th>Measured XY</th><th>Simulated XY</th><th>Confidence</th></tr>",
-    ]
+    )
     for r in report["rows"]:
         for k in TOOLS:
             parts.append(
@@ -211,15 +234,52 @@ def render(report):
     )
 
 
+def _check_fit(fit, paired):
+    axes = grid(paired)
+    params = fit.get("parameters")
+    validate_parameters(params, paired)
+    report = fit.get("identifiability")
+    shift = fit.get("translation_mm")
+    if not (
+        isinstance(report, dict)
+        and report.keys() == axes.keys()
+        and fit.get("bounds") == {k: list(v) for k, v in bounds(paired).items()}
+        and fit.get("sigma_mm") == SIGMA_MM
+        and isinstance(shift, list)
+        and len(shift) == 2
+        and all(type(x) in (int, float) and abs(x) <= 5 for x in shift)
+        and math.hypot(*shift) <= 5 + 1e-12
+    ):
+        raise ValueError("inconsistent frozen method or registration")
+    for k, info in report.items():
+        if not (
+            isinstance(info, dict)
+            and info.get("status") in ("identified", "unidentified", "poor_fit")
+            and (info["status"] == "identified") == (k in params)
+            and (k not in params or params[k] in axes[k])
+        ):
+            raise ValueError("inconsistent frozen parameter status or value")
+
+
 def evaluate(root, frozen_hash):
     plan = plan_at(root)
     fit = read(root / "fit.json")
-    if digest(fit) != frozen_hash or fit["plan"] != digest(plan) or fit["method"] != METHOD:
+    if (
+        not isinstance(fit, dict)
+        or digest(fit) != frozen_hash
+        or fit.get("plan") != digest(plan)
+        or fit.get("method") != METHOD
+        or not isinstance(fit.get("records"), list)
+    ):
         raise ValueError("frozen fit/plan mismatch")
     records = list(fit["records"])
+    paired = False
     for run_id, expected in zip(plan["calibration"], records, strict=True):
-        if trial(root, run_id)[1] != expected:
+        calibration, actual = trial(root, run_id)
+        paired |= calibration["rows"][0]["catheter"] is not None
+        if actual != expected:
             raise ValueError("calibration source changed after freeze")
+    _check_fit(fit, paired)
     holdouts = []
     for run_id in plan["holdout"]:
         run, rec = trial(root, run_id)
@@ -229,7 +289,12 @@ def evaluate(root, frozen_hash):
     out = root / "evaluation"
     out.mkdir(mode=0o700)  # fresh only; incomplete folders lack complete.json
     for run, rec in holdouts:
-        rows, metrics = joined(run, simulate(run), fit["translation_mm"])
+        default = simulate(run)
+        simulated = simulate(run, fit["parameters"]) if fit["parameters"] else default
+        baseline, default_metrics = joined(run, default, fit["translation_mm"])
+        rows, metrics = joined(run, simulated, fit["translation_mm"])
+        for row, original in zip(rows, baseline, strict=True):
+            row["default_sim_xy"] = original["sim_xy"]
         report = dict(
             run_id=rec["run_id"],
             source=rec,
@@ -237,6 +302,9 @@ def evaluate(root, frozen_hash):
             metadata=run["metadata"],
             fit_sha256=frozen_hash,
             translation_mm=fit["translation_mm"],
+            parameters=fit["parameters"],
+            identifiability=fit["identifiability"],
+            default_metrics=default_metrics,
             rows=rows,
             metrics=metrics,
         )
