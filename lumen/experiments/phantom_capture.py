@@ -56,6 +56,25 @@ signed largest-magnitude element (see :func:`normalized_homography`), so
 admission is invariant to the matrix's overall ± scale; the normalized form
 is exported for stable parent-side hashing.
 
+Optional top-level run records (absent = unchanged behaviour; null rejected;
+exact keys, finite non-bool numbers, N / mm / s in the key names). Both are
+bound to the run's ``recording_id`` and carry ``site`` (never 'inlet_axial'),
+``positive_direction``, ``tare_n``, ``calibration_id`` and
+``calibration_sha256`` (64 lowercase hex). They never alter rows, units or
+``inlet_force_n`` and are not compared with any other sensor.
+  bend_test: recording_id, tool_id (a tool id of this run), site,
+    positive_direction, tare_n, calibration_id, calibration_sha256,
+    free_length_mm (>0), load_position_mm and deflection_position_mm
+    (each in (0, free_length_mm]), load_n (signed, nonzero, known transverse
+    load), orientation (str), deflection_mm (from the unloaded pose, signed),
+    t_s (inside the run clock span).
+  feed_forces: recording_id, tools {'wire': T[, 'catheter': T]} - 'catheter'
+    exactly when the run is paired. Each T: tool_id (this run's id for that
+    tool), site, positive_direction, tare_n, calibration_id,
+    calibration_sha256, baseline_recording_id (a different recording from
+    this one) and samples, one {t_s, force_n} per row with t_s exactly equal
+    to the row t_s and force_n a signed finite number or null.
+
 A tracked device may be visible without motion instrumentation (e.g. a
 stationary catheter observed in fluoroscopy): wire/catheter may carry
 translation while inlet_force_n is null. Units are canonical and live in the
@@ -423,6 +442,123 @@ def _check_rows(rows: list, meta: dict) -> None:
             _check_calibration_id(sensor.get("calibration_id"), "inlet_sensor['calibration_id']")
 
 
+_BEND_KEYS = {
+    "recording_id", "tool_id", "site", "positive_direction", "tare_n", "calibration_id",
+    "calibration_sha256", "free_length_mm", "load_position_mm", "load_n", "orientation",
+    "deflection_position_mm", "deflection_mm", "t_s",
+}  # fmt: skip
+_FEED_TOOL_KEYS = {
+    "tool_id", "site", "positive_direction", "tare_n", "calibration_id",
+    "calibration_sha256", "baseline_recording_id", "samples",
+}  # fmt: skip
+_HEX = frozenset("0123456789abcdef")
+
+
+def _check_binding(rec: dict, label: str) -> None:
+    for key in ("site", "positive_direction"):
+        _require(_nonempty_str(rec[key]), f"{label}.{key} must be a non-empty string")
+    _require(
+        rec["site"].strip() != "inlet_axial",
+        f"{label}.site must name its own sensor site, not the inlet channel",
+    )
+    _require(_is_num(rec["tare_n"]), f"{label}.tare_n must be a finite number (N)")
+    _check_calibration_id(rec["calibration_id"], f"{label}.calibration_id")
+    sha = rec["calibration_sha256"]
+    _require(
+        isinstance(sha, str) and len(sha) == 64 and set(sha) <= _HEX,
+        f"{label}.calibration_sha256 must be 64 lowercase hex characters",
+    )
+
+
+def _paired(rows: list) -> bool:
+    return any(r["catheter"] is not None or r["measured_xy"]["catheter"] is not None for r in rows)
+
+
+def _check_bend_test(bend: Any, rows: list, meta: dict, paired: bool) -> None:
+    _require(
+        isinstance(bend, dict) and set(bend) == _BEND_KEYS,
+        f"bend_test must be a dict with exactly the keys {sorted(_BEND_KEYS)}",
+    )
+    _require(
+        bend["recording_id"] == meta["recording_id"], "bend_test.recording_id must match the run"
+    )
+    allowed = [meta["tool_ids"]["wire"]]
+    if paired:
+        allowed.append(meta["tool_ids"].get("catheter"))
+    _require(bend["tool_id"] in allowed, "bend_test.tool_id must be a tool id of this run")
+    _check_binding(bend, "bend_test")
+    _require(_nonempty_str(bend["orientation"]), "bend_test.orientation must be a non-empty string")
+    for key in (
+        "free_length_mm",
+        "load_position_mm",
+        "load_n",
+        "deflection_position_mm",
+        "deflection_mm",
+        "t_s",
+    ):
+        _require(_is_num(bend[key]), f"bend_test.{key} must be a finite number")
+    length = bend["free_length_mm"]
+    _require(length > 0, "bend_test.free_length_mm must be > 0")
+    for key in ("load_position_mm", "deflection_position_mm"):
+        _require(0 < bend[key] <= length, f"bend_test.{key} must lie within (0, free_length_mm]")
+    _require(bend["load_n"] != 0, "bend_test.load_n must be a known nonzero load")
+    _require(
+        rows[0]["t_s"] <= bend["t_s"] <= rows[-1]["t_s"],
+        "bend_test.t_s must lie within the run clock span",
+    )
+
+
+def _check_feed_forces(feed: Any, rows: list, meta: dict, paired: bool) -> None:
+    _require(
+        isinstance(feed, dict) and set(feed) == {"recording_id", "tools"},
+        "feed_forces must be a dict with exactly 'recording_id' and 'tools'",
+    )
+    _require(
+        feed["recording_id"] == meta["recording_id"], "feed_forces.recording_id must match the run"
+    )
+    expected = {"wire", "catheter"} if paired else {"wire"}
+    tools = feed["tools"]
+    _require(
+        isinstance(tools, dict) and set(tools) == expected,
+        f"feed_forces.tools must have exactly {sorted(expected)} for this run",
+    )
+    times = [r["t_s"] for r in rows]
+    for name, rec in tools.items():
+        label = f"feed_forces.tools[{name!r}]"
+        _require(
+            isinstance(rec, dict) and set(rec) == _FEED_TOOL_KEYS,
+            f"{label} keys must be exactly {sorted(_FEED_TOOL_KEYS)}",
+        )
+        _require(
+            rec["tool_id"] == meta["tool_ids"][name],
+            f"{label}.tool_id must match metadata tool_ids",
+        )
+        _check_binding(rec, label)
+        base = rec["baseline_recording_id"]
+        _require(
+            _nonempty_str(base) and base != meta["recording_id"],
+            f"{label}.baseline_recording_id must be a non-empty recording distinct from this one",
+        )
+        samples = rec["samples"]
+        _require(
+            isinstance(samples, list) and len(samples) == len(times),
+            f"{label}.samples must have one entry per row",
+        )
+        for i, (smp, t) in enumerate(zip(samples, times)):
+            _require(
+                isinstance(smp, dict) and set(smp) == {"t_s", "force_n"},
+                f"{label}.samples[{i}] must have exactly 't_s' and 'force_n'",
+            )
+            _require(
+                _is_num(smp["t_s"]) and smp["t_s"] == t,
+                f"{label}.samples[{i}].t_s must equal the row t_s exactly",
+            )
+            _require(
+                smp["force_n"] is None or _is_num(smp["force_n"]),
+                f"{label}.samples[{i}].force_n must be a finite signed number (N) or null",
+            )
+
+
 def admit(run: Any) -> list[dict[str, Any]]:
     """Validate a capture export and return the normalized rows (same dicts)."""
     _require(isinstance(run, dict), "run must be a dict")
@@ -432,6 +568,11 @@ def admit(run: Any) -> list[dict[str, Any]]:
     _require(isinstance(rows, list), "rows must be a list")
     _require(1 <= len(rows) <= MAX_RUN_LENGTH, f"run length must be 1..{MAX_RUN_LENGTH} rows")
     _check_rows(rows, run["metadata"])
+    paired = _paired(rows)
+    if "bend_test" in run:
+        _check_bend_test(run["bend_test"], rows, run["metadata"], paired)
+    if "feed_forces" in run:
+        _check_feed_forces(run["feed_forces"], rows, run["metadata"], paired)
     return rows
 
 

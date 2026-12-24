@@ -17,7 +17,9 @@ from decimal import Decimal
 
 from lumen.assets.procedural import bifurcation
 from lumen.deployment import DeploymentConfig, SafetyEnvelope, run_deployment
-from lumen.envs.tree_nav import TreeNavEnv
+from lumen.catheter import STRAIGHT
+from lumen.envs.tree_nav import TreeNavEnv, WALL_FRICTION, WIRES
+from lumen.wire_data import parameter_ranges
 from lumen.experiments.phantom_capture import MAX_RUN_LENGTH, MAX_WIRE_MM, MAX_ROLL_ABS_DEG
 
 INITIAL_WIRE = INITIAL_CATHETER = [0.0, 0.0]
@@ -87,12 +89,45 @@ def convert_samples(samples, signs):
     return commands
 
 
+DEFAULTS = {
+    "wall_friction": WALL_FRICTION,
+    "wire_scale": 1.0,
+    "bore_friction": STRAIGHT.bore_friction,
+}
+
+
+def bounds(paired):
+    limits = parameter_ranges("micro", paired=paired)
+    return {k: limits[k] for k in DEFAULTS if k in limits}
+
+
+def validate_parameters(parameters, paired):
+    limits = bounds(paired)
+    if not isinstance(parameters, dict) or any(
+        k not in limits or type(v) not in (int, float) or not limits[k][0] <= v <= limits[k][1]
+        for k, v in parameters.items()
+    ):
+        raise ValueError(f"expected phantom parameters within {limits}")
+
+
 class PhantomReplayInterface:
     """In-process DeploymentInterface; there is no hardware backend selection."""
 
-    def __init__(self, coaxial=False):
+    def __init__(self, coaxial=False, *, parameters=None):
+        parameters = {} if parameters is None else parameters
+        validate_parameters(parameters, coaxial)
         # The phantom protocol and its fixtures were built on a 10-node (18 mm) distal wire.
-        env = TreeNavEnv(bifurcation(), target_node="left_out", device="cpu", wire_nodes=10)
+        p = DEFAULTS | parameters
+        # A point draw preserves the graded micro profile (a bend override would flatten it).
+        draw = {k: (v, v) for k, v in p.items() if k != "bore_friction"}
+        env = TreeNavEnv(
+            bifurcation(),
+            target_node="left_out",
+            device="cpu",
+            wire_nodes=10,
+            draw_physics=draw,
+            physics_seed=0,
+        )
         self.sim = env.sim
         wire = env._device_points()
         self.wire_half = np.linalg.norm(wire[-1] - wire[-2]) / 2
@@ -107,7 +142,12 @@ class PhantomReplayInterface:
                 route,
                 env.R,
                 env._device_points(),
-                radius=0.2,
+                radius=WIRES["micro"][0],
+                bend_stiffness=WIRES["micro"][1] * p["wire_scale"],
+                bend_grade=env.bend_grade,
+                mu_along=p["wall_friction"],
+                mu_across=p["wall_friction"],
+                bore_friction=p["bore_friction"],
                 kappa=3e3,
                 d_hat=0.3,
                 vbd_iterations=8,
@@ -155,9 +195,9 @@ class PhantomReplayInterface:
         self.commands.clear()
 
 
-def replay(samples, signs):
+def replay(samples, signs, *, parameters=None):
     commands = convert_samples(samples, signs)
-    interface = PhantomReplayInterface(samples[0]["catheter"] is not None)
+    interface = PhantomReplayInterface(samples[0]["catheter"] is not None, parameters=parameters)
     telemetry = [interface.telemetry()]
     if commands:
         interface.commands.extend(commands)
