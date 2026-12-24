@@ -38,8 +38,8 @@ In Python, pass `device_file=fit_path` to `TreeNavEnv`, `cases.make_env` or
 automatic route selects the wider `0.035` wire, Lumen refuses the fit.
 For a microwire, the fit scales the whole stiffness profile. Bore friction
 applies only with a catheter. Lumen lists unestimated settings that retain
-their defaults. Leave physics draws and manual stiffness and wall friction
-overrides off.
+their defaults. Leave physics draws and manual stiffness, wall friction and
+bore friction overrides off.
 
 Keep the original file and use the same Lumen version. The loader checks
 the version and the JSON content hash. Replays require the exact file SHA-256

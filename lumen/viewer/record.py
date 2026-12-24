@@ -397,9 +397,12 @@ def load(path: str | Path, *, device_file=None) -> dict:
         for key, value in expected.items():
             if not _number(data.get(key)) or data[key] != value:
                 raise ValueError(f"recorded {key} does not match the device file")
-        if (data["version"] == PAIRED_REPLAY_VERSION and "bore_friction" in params
-                and data.get("bore_friction") != params["bore_friction"]):
-            raise ValueError("recorded bore friction does not match the device file")
+        if data["version"] == PAIRED_REPLAY_VERSION:
+            from lumen.catheter import BORE_FRICTION
+
+            bore = data.get("bore_friction")
+            if not _number(bore) or bore != params.get("bore_friction", BORE_FRICTION):
+                raise ValueError("recorded bore friction does not match the device file")
     elif data.keys() & {"physics", "physics_seed", "physics_ranges"}:
         _check_draw(data)
     frames = data.get("frames")

@@ -381,3 +381,22 @@ def test_recorded_settings(flat, tmp_path):
             path = record.save(dict(run, **{key: value}), tmp_path / f"{key}-{value}.json")
             with pytest.raises(ValueError, match=key):
                 record.load(path, device_file=flat)
+
+@pytest.mark.filterwarnings("ignore:Using defaults")
+def test_unestimated_bore_binding(flat, tmp_path):
+    from lumen.assets.procedural import straight_tube
+    from lumen.catheter import BORE_FRICTION, Catheter
+    from lumen.envs.tree_nav import TreeNavEnv
+    from lumen.viewer import record
+
+    with pytest.raises(ValueError, match="custom bore friction"):
+        TreeNavEnv(straight_tube(), device_file=flat, catheter=Catheter(bore_friction=0.02))
+    env = TreeNavEnv(straight_tube(), device_file=flat, catheter="straight")
+    replay = record.record(env, lambda _: [0.] * 4, steps=1)
+    assert replay["bore_friction"] == BORE_FRICTION
+    for value in (0.02, True, "0.1", None):
+        changed = dict(replay, bore_friction=value)
+        if value is None:
+            del changed["bore_friction"]
+        with pytest.raises(ValueError, match="bore friction"):
+            record.load(record.save(changed, tmp_path / "replay.json"), device_file=flat)

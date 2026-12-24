@@ -341,12 +341,15 @@ class TreeNavEnv:
         if device_file is not None:
             from dataclasses import replace
             from lumen.calibrated_device import settings
+            from lumen.catheter import BORE_FRICTION
 
             if wire != "micro":
                 raise ValueError(f"device_file requires a microwire, resolved wire is {wire!r}")
             if (draw_physics is not False or physics_seed is not None
                     or bend_stiffness is not None or wall_friction != WALL_FRICTION):
                 raise ValueError("device_file requires micro, without physics draws or overrides")
+            if catheter is not None and catheter.bore_friction != BORE_FRICTION:
+                raise ValueError("device_file cannot be combined with custom bore friction")
             params, self.device_sha256 = settings(device_file, catheter is not None)
             scale = params.get("wire_scale", 1.)
             wall_friction = params.get("wall_friction", WALL_FRICTION)
