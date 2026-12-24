@@ -38,7 +38,7 @@ def _command_table():
                         split_index_main),
         "dataset-card": ("Generate a Markdown/JSON dataset card from a dataloader index.",
                          dataset_card_main),
-        "calibrate": ("Run the wall-probe calibration identifiability demo.", calibrate_main),
+        "calibrate": ("Fit a phantom recording or run the wall-probe demo.", calibrate_main),
         "import-mask": ("Import a segmented .npz volume as a Lumen asset.", import_mask_main),
         "import": ("Import a real CTA/MRA (DICOM, NIfTI, NRRD) or a vessel mask as anatomy.",
                    import_scan_main),
@@ -105,6 +105,8 @@ def agent_main(argv=None, prog=None) -> None:
                      help="Default DSA visual-stress preset for sessions started via MCP.")
     ver = sub.add_parser("verify", help="Replay saved episodes without their agent.")
     ver.add_argument("episodes", nargs="+")
+    run.add_argument("--device-file", help="local phantom fit for unranked scripted runs")
+    ver.add_argument("--device-file", help="matching local fit for calibrated episodes")
     brd = sub.add_parser("board", help="Score a folder of episodes.")
     brd.add_argument("folder")
     brd.add_argument("--by-stress", action="store_true",
@@ -138,10 +140,25 @@ def agent_main(argv=None, prog=None) -> None:
             tasks = [suite.task(n) for n in args.tasks] if args.tasks else list(suite.SUITE)
         except ValueError as exc:
             parser.error(str(exc))
+        if args.device_file is not None:
+            from lumen.experiments.paired_routes import uses_microwire
+
+            if args.model != "scripted":
+                parser.error("--device-file requires --model scripted")
+            for t in tasks:
+                if t.pair_route and not uses_microwire(t.pair_route):
+                    parser.error(f"--device-file requires a microwire, but {t.name} uses a 0.035 wire")
+                # Check automatic routes before saving any part of a mixed batch.
+                if not t.pair_route and len(tasks) > 1 and t.make_env().wire != "micro":
+                    parser.error(f"--device-file requires a microwire, but {t.name} selects a 0.035 wire")
         os.makedirs(args.out, exist_ok=True)
         if args.model == "scripted":
             for t in tasks:
-                ep = suite.run_scripted(t, stress=args.stress)
+                try:
+                    env = t.make_env(device_file=args.device_file) if args.device_file is not None else None
+                    ep = suite.run_scripted(t, env=env, stress=args.stress)
+                except ValueError as exc:
+                    parser.error(str(exc))
                 save_episode(ep, args.out)
                 print(f"{t.name}: {ep['outcome']['ended_by']}, progress "
                       f"{ep['outcome']['progress']:.2f}")
@@ -189,7 +206,7 @@ def agent_main(argv=None, prog=None) -> None:
             try:
                 with open(path) as fh:
                     ep = json.load(fh)
-                res = suite.verify(ep)
+                res = suite.verify(ep, device_file=args.device_file)
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
                 res = {"ok": False, "errors": [f"cannot be checked ({exc})"]}
             bad += not res["ok"]
@@ -1265,8 +1282,20 @@ def calibrate_main(argv=None, prog=None) -> None:
     from lumen.sensors.device_as_sensor import device_on_wall
 
     parser = argparse.ArgumentParser(
-        prog=prog, description="Run the wall-probe calibration identifiability demo.")
-    parser.parse_args(argv)
+        prog=prog, description="Fit a phantom recording or run the wall-probe demo.")
+    parser.add_argument("--from-recording", type=Path, metavar="STUDY",
+                        help="instead fit plan.json and its runs, then write evaluation/fitted.device.json")
+    args = parser.parse_args(argv)
+    if args.from_recording is not None:
+        try:
+            from lumen.experiments.phantom_replay import calibrate_device
+
+            print(calibrate_device(args.from_recording))
+        except ImportError as exc:
+            parser.error(f"--from-recording needs the solver: pip install -e '.[solver]' ({exc})")
+        except (OSError, ValueError, RecursionError, OverflowError) as exc:
+            parser.error(f"phantom calibration refused: {exc}")
+        return
     true_C10 = 6.0e3
     sensor = FluoroSensor(mu_device=1.0, res=36, n_samples=90, nu=44, nv=44)
     nodes = device_on_wall(true_C10)
@@ -1325,6 +1354,7 @@ def view_main(argv=None, prog=None) -> None:
                         help="with --run, advance the wire and then follow it with this catheter")
     parser.add_argument("--steps", type=int, default=400, help="most steps for --run (default 400)")
     parser.add_argument("--replay", help="a saved run (.json) to replay")
+    parser.add_argument("--device-file", help="phantom fit for --run or its matching --replay")
     parser.add_argument("--save-run", help="also save the --run as a replay file here")
     parser.add_argument("--out", default="lumen-view.html", help="page to write (default lumen-view.html)")
     parser.add_argument("--serve", action="store_true", help="serve the page instead of only writing it")
@@ -1335,6 +1365,8 @@ def view_main(argv=None, prog=None) -> None:
     args = parser.parse_args(argv)
     if args.replay and (args.run or args.save_run):
         parser.error("--replay shows a saved run; it cannot be combined with --run or --save-run")
+    if args.device_file is not None and not (args.run or args.replay):
+        parser.error("--device-file needs --run or --replay")
     if args.save_run and not args.run:
         parser.error("--save-run needs --run")
     if args.catheter and not args.run:
@@ -1352,7 +1384,7 @@ def view_main(argv=None, prog=None) -> None:
     replay = None
     if args.replay:
         try:
-            replay = record.load(args.replay)
+            replay = record.load(args.replay, device_file=args.device_file)
         except (ValueError, OSError) as exc:
             parser.error(str(exc))
         if replay.get("anatomy_id") != fingerprint(anatomy.asset):
@@ -1378,6 +1410,7 @@ def view_main(argv=None, prog=None) -> None:
             real = anatomy.source.get("kind") in ("case", "import")
             env = TreeNavEnv(anatomy.asset, target_node=node, max_steps=args.steps,
                              wire="auto" if real else "micro", catheter=args.catheter,
+                             device_file=args.device_file,
                              terminate_on_unsafe=args.catheter is not None,
                              guide_radius_mm="auto" if real else None, **record.ENV_DEFAULTS)
             policy = record.PairedAdvance() if args.catheter else None

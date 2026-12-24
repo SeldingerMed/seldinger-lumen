@@ -150,6 +150,7 @@ def pick_wire(tree: VascularTree, route: list[int]) -> str:
 class TreeNavEnv:
     _pair = None
     _ranges = None
+    device_sha256 = None
     _physics = None
     physics_seed = None
 
@@ -178,7 +179,7 @@ class TreeNavEnv:
                  start_node: str | None = None, wire: str = "micro",
                  bend_stiffness: float | None = None, grip_strain: float | None = 0.02,
                  wall_friction: float = WALL_FRICTION, *, catheter=None, n_envs=1,
-                 draw_physics=False, physics_seed=None):
+                 draw_physics=False, physics_seed=None, device_file=None):
         """Set ``catheter`` to a preset (``"straight"``, ``"chaperon-5f"``, ``"sl-10"``)
         or pass a ``lumen.catheter.Catheter``
         for a wire and catheter in one tree. The action then takes four values in
@@ -186,6 +187,7 @@ class TreeNavEnv:
         finite, non-negative ``feed_stop_pen_mm`` (no opt-out). The two entries
         in info named wire and catheter report vessel overlap in mm and force in N.
 
+        ``device_file`` loads a fixed phantom fit for the graded microwire instead of draws.
         ``draw_physics=True`` samples friction and bend scales on each reset. A dictionary
         selects only the named ranges (see ``lumen.wire_data.parameter_ranges``). Pass
         ``physics_seed`` for the initial draw, then ``reset(seed=...)`` for a specific episode.
@@ -335,12 +337,30 @@ class TreeNavEnv:
             if (catheter is not None and device_radius_mm is None
                     and WIRES[wire][0] >= catheter.inner_radius_mm):
                 wire = "micro"  # the smaller preset; PairedDrive still checks the fit
+        scale = 1.
+        if device_file is not None:
+            from dataclasses import replace
+            from lumen.calibrated_device import settings
+            from lumen.catheter import BORE_FRICTION
+
+            if wire != "micro":
+                raise ValueError(f"device_file requires a microwire, resolved wire is {wire!r}")
+            if (draw_physics is not False or physics_seed is not None
+                    or bend_stiffness is not None or wall_friction != WALL_FRICTION):
+                raise ValueError("device_file requires micro, without physics draws or overrides")
+            if catheter is not None and catheter.bore_friction != BORE_FRICTION:
+                raise ValueError("device_file cannot be combined with custom bore friction")
+            params, self.device_sha256 = settings(device_file, catheter is not None)
+            scale = params.get("wire_scale", 1.)
+            wall_friction = params.get("wall_friction", WALL_FRICTION)
+            if catheter is not None and "bore_friction" in params:
+                catheter = replace(catheter, bore_friction=params["bore_friction"])
         if wire not in WIRES:
             raise ValueError(f"wire must be 'auto' or one of {sorted(WIRES)}, not {wire!r}")
         self.wire = wire
         self.device_radius_mm = float(WIRES[wire][0] if device_radius_mm is None
                                       else device_radius_mm)
-        self.bend_stiffness = float(WIRES[wire][1] if bend_stiffness is None else bend_stiffness)
+        self.bend_stiffness = float(WIRES[wire][1] * scale if bend_stiffness is None else bend_stiffness)
         self.bend_grade = WIRE_GRADE.get(wire) if bend_stiffness is None else None
         if not (np.isfinite(self.bend_stiffness) and self.bend_stiffness > 0):
             raise ValueError("bend_stiffness must be finite and positive")

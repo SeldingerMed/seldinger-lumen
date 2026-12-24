@@ -116,6 +116,8 @@ def record(env, policy=None, steps: int = 400, *, anatomy: str = "", target: str
     else:
         env.reset(seed=seed)
     drawn = getattr(env, "physics", None) is not None
+    device_sha = getattr(env, "device_sha256", None)
+    exact = drawn or device_sha is not None
     try:                                     # the env's own distance, as every step reports it
         start = {"dist": abs(float(env._features()["s"]) - float(env.target_s))}
     except AttributeError:
@@ -129,7 +131,7 @@ def record(env, policy=None, steps: int = 400, *, anatomy: str = "", target: str
     outcome = {"reached": False, "steps": 0, "left_mm": frames[0]["left_mm"]}
     for k in range(1, steps + 1):
         action = np.asarray(policy(info), np.float32)
-        if drawn and pair is None:
+        if exact and pair is None:
             action = action.ravel()  # canonical shape accepted by the single-wire parser
         _, _, term, trunc, info = env.step(action)
         stop = stop_after is not None and stop_after(action, info)
@@ -137,7 +139,7 @@ def record(env, policy=None, steps: int = 400, *, anatomy: str = "", target: str
         if info.get("diverged") or frame is None:
             # The solver blew up: its positions may be NaN. End the replay on the last good frame.
             outcome = {**outcome, "diverged": True}
-            if drawn and pair is None:
+            if exact and pair is None:
                 outcome["failed_step"] = {"action": action.tolist()}
             if pair is not None:
                 outcome["failed_step"] = {"advance_force_n": info["wire"]["advance_force_n"],
@@ -177,6 +179,8 @@ def record(env, policy=None, steps: int = 400, *, anatomy: str = "", target: str
             "anatomy_id": fingerprint(env.asset), "target": target,
             "target_node": getattr(env, "target_node", None),
             **timing,
+            **({"device_sha256": device_sha, "wall_friction": float(env.wall_friction),
+                "bend_stiffness": float(env.bend_stiffness)} if device_sha is not None else {}),
             **({"physics": env.physics, "physics_seed": env.physics_seed,
                 "physics_ranges": {k: list(v) for k, v in env._ranges.items()}} if drawn else {}),
             "device_radius_mm": float(getattr(env, "device_radius_mm", 0.2)),
@@ -247,7 +251,7 @@ def _frame(env, k: int, action, info: dict, track: _WireTrack | None = None) -> 
             device["overlap_mm"] = round(float(info[name]["max_pen"]), 3) if k else 0.
         wire["advance_force_n"] = info["wire"]["advance_force_n"] if k else 0.
         controls = np.asarray(action, float).tolist()
-    elif getattr(env, "physics", None) is not None:
+    elif getattr(env, "physics", None) is not None or getattr(env, "device_sha256", None) is not None:
         controls = np.asarray(action, float).tolist()  # rerun the actual float32 controls
     else:
         controls = [round(float(a), 3) for a in np.asarray(action).ravel()[:2]]
@@ -300,6 +304,10 @@ def _check_draw(data):
             or ("bore_friction" in draw and draw["bore_friction"] != data.get("bore_friction"))):
         raise ValueError("physics draw does not match the recorded seed and ranges")
 
+    _check_controls(data, paired)
+
+
+def _check_controls(data, paired):
     outcome = data.get("outcome")
     if not isinstance(outcome, dict) or not all(isinstance(data.get(key), str) for key in ("anatomy", "target")):
         raise ValueError("missing physics replay outcome, anatomy or target")
@@ -331,28 +339,71 @@ def _check_wire_action(action):
 def verify_draw(env, replay: dict) -> bool:
     """Re-run saved controls in an equivalently configured environment, including failed steps."""
     _check_draw(replay)
+    if "device_sha256" in replay or getattr(env, "physics", None) is None:
+        raise ValueError("drawn replay mismatch: physics")
+    return _verify_controls(env, replay, replay["physics_seed"])
+
+
+def verify_device(env, replay: dict) -> bool:
+    """Replay exact controls with a matching calibrated environment."""
+    if getattr(env, "device_sha256", None) is None:
+        raise ValueError("expected an environment with a device file")
+    _check_device(replay, env.device_sha256)
+    return _verify_controls(env, replay, None)
+
+
+def _check_device(data, sha):
+    from lumen.calibrated_device import check_binding
+
+    check_binding(data, sha)
+    if (data.get("version") not in (REPLAY_VERSION, PAIRED_REPLAY_VERSION)
+            or data.get("wire") != "micro" or data.keys() & {"physics", "physics_seed", "physics_ranges"}):
+        raise ValueError("invalid device file replay configuration")
+    _check_controls(data, data["version"] == PAIRED_REPLAY_VERSION)
+
+
+def _verify_controls(env, replay, seed):
     if (getattr(env, "_pair", None) is not None) != (replay["version"] == PAIRED_REPLAY_VERSION):
-        raise ValueError("drawn replay mismatch: device configuration")
-    if getattr(env, "physics", None) is None or env.wire != replay["wire"]:
-        raise ValueError("drawn replay mismatch: physics or wire")
+        raise ValueError("replay mismatch: device configuration")
+    if env.wire != replay["wire"]:
+        raise ValueError("replay mismatch: physics or wire")
     actions = [frame["action"] for frame in replay["frames"][1:]]
     if "failed_step" in replay["outcome"]:
         actions.append(replay["outcome"]["failed_step"]["action"])
     commands = iter(actions)
     actual = record(env, lambda _: next(commands), len(actions), anatomy=replay["anatomy"],
-                    target=replay["target"], seed=replay["physics_seed"])
+                    target=replay["target"], seed=seed)
     # Only the recorder's output is reproducible. The caller owns extra reports such as access.
     expected = {key: replay.get(key) for key in actual if key in replay}
     if json.dumps(actual, sort_keys=True, allow_nan=False) != json.dumps(expected, sort_keys=True, allow_nan=False):
-        raise ValueError("drawn replay mismatch")
+        raise ValueError("replay mismatch")
     return True
 
 
-def load(path: str | Path) -> dict:
+def load(path: str | Path, *, device_file=None) -> dict:
     data = json.loads(Path(path).read_text())
     if not isinstance(data, dict) or data.get("version") not in (REPLAY_VERSION, PAIRED_REPLAY_VERSION):
         raise ValueError(f"{path} is not a Lumen replay ({REPLAY_VERSION} or {PAIRED_REPLAY_VERSION})")
-    if data.keys() & {"physics", "physics_seed", "physics_ranges"}:
+    if data.keys() & {"device_sha256", "wall_friction", "bend_stiffness"} or device_file is not None:
+        from lumen.calibrated_device import load_device
+        from lumen.envs.tree_nav import WALL_FRICTION, WIRES
+
+        params, sha = load_device(device_file) if device_file is not None else ({}, None)
+        if sha is None:
+            raise ValueError("missing device file for calibrated replay")
+        _check_device(data, sha)
+        expected = {"wall_friction": params.get("wall_friction", WALL_FRICTION),
+                    "bend_stiffness": WIRES["micro"][1] * params.get("wire_scale", 1.)}
+        for key, value in expected.items():
+            if not _number(data.get(key)) or data[key] != value:
+                raise ValueError(f"recorded {key} does not match the device file")
+        if data["version"] == PAIRED_REPLAY_VERSION:
+            from lumen.catheter import BORE_FRICTION
+
+            bore = data.get("bore_friction")
+            if not _number(bore) or bore != params.get("bore_friction", BORE_FRICTION):
+                raise ValueError("recorded bore friction does not match the device file")
+    elif data.keys() & {"physics", "physics_seed", "physics_ranges"}:
         _check_draw(data)
     frames = data.get("frames")
     if not isinstance(frames, list) or not frames:

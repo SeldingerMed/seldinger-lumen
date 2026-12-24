@@ -8,6 +8,68 @@ python -m lumen.experiments.phantom_replay demo "$WORK/synthetic-demo"
 
 Open `evaluation/hold01.html` for the time-aligned table. The JSON beside it includes the measurements, raw and registered simulated trajectories, actions and comparison receipt. The demo creates two **synthetic** recordings: a wire-plus-catheter calibration and a wire-only holdout with a missing camera sample and a deliberately displaced endpoint. It runs the CPU Newton model, not a physical instrument. It does not demonstrate sim-to-real accuracy.
 
+## Calibrate your own device
+
+Start with a fresh `study` folder under `$WORK`. Put `plan.json` and the
+complete run files there, using the [capture checklist](#captureexport-checklist-for-separately-authorized-recordings)
+below. For example, with `a.json` for calibration and `b.json` for evaluation:
+
+```json
+{"method":"lumen-phantom/2:left-fork:tip-grid","calibration":["a"],"holdout":["b"]}
+```
+
+```sh
+lumen calibrate --from-recording "$WORK/study"
+FIT="$WORK/study/evaluation/fitted.device.json"
+lumen view head-neck-cta --run --target "right anterior cerebral artery" \
+  --catheter straight --device-file "$FIT" --steps 5 \
+  --save-run "$WORK/run.json" --out "$WORK/view.html"
+```
+
+The command freezes `fit.json` and prints its SHA-256 before opening the
+holdout. Read `evaluation/b.html` for both tip errors and coverage. The device
+file keeps the fit, parameter status, recording IDs, source hashes and each
+holdout comparison. Keep it private and use nonidentifying IDs. `lumen calibrate` alone still runs the
+wall-probe demo.
+
+Open `view.html` to see the first moves. Omit `--catheter` for a wire alone.
+In Python, pass `device_file=fit_path` to `TreeNavEnv`, `cases.make_env` or
+`lumen.scan.pipeline.make_env`. A fit requires the graded `micro` wire. If an
+automatic route selects the wider `0.035` wire, Lumen refuses the fit.
+For a microwire, the fit scales the whole stiffness profile. Bore friction
+applies only with a catheter. Lumen lists unestimated settings that retain
+their defaults. Leave physics draws and manual stiffness, wall friction and
+bore friction overrides off.
+
+Keep the original file and use the same Lumen version. The loader checks
+the version and the JSON content hash. Replays require the exact file SHA-256
+and matching friction and stiffness. These checks detect
+changes, not who made the file. Pass `--device-file "$FIT"` again with
+`lumen view head-neck-cta --replay "$WORK/run.json" --out "$WORK/replay.html"`
+to display saved frames. To repeat the controls, build the same environment
+and call `record.verify_device(env, record.load(path, device_file=fit_path))`
+from `lumen.viewer.record` (import with `from lumen.viewer import record`).
+For local practice, pass the same flag to
+`lumen agent run --model scripted --tasks pair-left-m1` and `lumen agent verify`.
+Choose only microwire tasks.
+The default suite mixes both wire sizes. The board excludes calibrated runs.
+In Python use `task.make_env(device_file=fit_path)`
+with `Session` and `suite.verify(episode, device_file=fit_path)`.
+
+## Sim-to-real status
+
+The [device sheets](WIRE_DATA.md#drawing-parameters) give the parameter ranges
+and show how changing one setting at a time affected 45 simulated routes.
+At fixed settings the wire reached 26 targets within the overlap limit.
+Raising either wall friction or wire stiffness to the top of its range gave 29.
+With both devices, lowering bore friction reduced that count from five to three.
+
+On synthetic recordings with known inputs, Lumen recovered both friction
+coefficients and the wire stiffness scale within the [recovery tolerances](#how-the-fit-chooses-values). The
+fit reduced mean tip error for both tools on a separate synthetic maneuver.
+The first simulator-versus-phantom error in millimetres needs synchronized
+motion and tip recordings from a physical rig.
+
 ## Capture/export checklist for separately authorized recordings
 
 1. Use only permitted, nonclinical planar phantom recordings. Keep raw videos, exports, fitted parameters and results private on the verified volume. The operator is responsible for storage verification, consent and accurate provenance; schema validation cannot establish them. Never include identifying footage in reports or source control. This CLI neither captures video nor controls a rig.

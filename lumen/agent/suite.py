@@ -96,6 +96,8 @@ def score(episodes: list[dict], *, by_stress: bool = False) -> list[dict]:
     rows = {}
     for ep in episodes:
         try:                             # a malformed file is skipped, not fatal to the board
+            if "device_sha256" in ep or any(t.name == ep["task"] for t in PAIRED):
+                continue
             o, u = ep["outcome"], ep.get("usage") or {}
             vals = (bool(o.get("reached")), bool(o.get("safe")), float(o.get("progress", 0.0)),
                     bool(o.get("claimed")), bool(o.get("false_claim")), int(o.get("calls", 0)),
@@ -104,8 +106,6 @@ def score(episodes: list[dict], *, by_stress: bool = False) -> list[dict]:
         except (KeyError, TypeError, ValueError, AttributeError):
             continue
         reached, safe, progress, claimed, false_claim, calls, cost, peak_n, agent, task_name = vals
-        if any(t.name == task_name for t in PAIRED):
-            continue
         stress_name = episode_stress_label(ep) if by_stress else None
         key = (agent, stress_name) if by_stress else agent
         default_row = {"agent": agent, "attempts": 0, "reached": 0, "safe": 0,
@@ -194,9 +194,9 @@ def board(rows: list[dict], *, by_stress: bool | None = None) -> str:
     return "\n".join(lines)
 
 
-def verify(ep: dict, env=None) -> dict:
+def verify(ep: dict, env=None, *, device_file=None) -> dict:
     """Replay a saved episode without its agent (``lumen.agent.session.verify_episode``)."""
-    return verify_episode(ep, task(ep["task"]), env=env)
+    return verify_episode(ep, task(ep["task"]), env=env, device_file=device_file)
 
 
 __all__ = ["PAIRED", "SUITE", "TIERS", "board", "episode_stress_label", "load_episodes", "run_scripted",
