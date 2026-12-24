@@ -148,6 +148,9 @@ def agent_main(argv=None, prog=None) -> None:
             for t in tasks:
                 if t.pair_route and not uses_microwire(t.pair_route):
                     parser.error(f"--device-file requires a microwire, but {t.name} uses a 0.035 wire")
+                # Check automatic routes before saving any part of a mixed batch.
+                if not t.pair_route and len(tasks) > 1 and t.make_env().wire != "micro":
+                    parser.error(f"--device-file requires a microwire, but {t.name} selects a 0.035 wire")
         os.makedirs(args.out, exist_ok=True)
         if args.model == "scripted":
             for t in tasks:

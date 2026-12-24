@@ -179,7 +179,8 @@ def record(env, policy=None, steps: int = 400, *, anatomy: str = "", target: str
             "anatomy_id": fingerprint(env.asset), "target": target,
             "target_node": getattr(env, "target_node", None),
             **timing,
-            **({"device_sha256": device_sha} if device_sha is not None else {}),
+            **({"device_sha256": device_sha, "wall_friction": float(env.wall_friction),
+                "bend_stiffness": float(env.bend_stiffness)} if device_sha is not None else {}),
             **({"physics": env.physics, "physics_seed": env.physics_seed,
                 "physics_ranges": {k: list(v) for k, v in env._ranges.items()}} if drawn else {}),
             "device_radius_mm": float(getattr(env, "device_radius_mm", 0.2)),
@@ -383,11 +384,19 @@ def load(path: str | Path, *, device_file=None) -> dict:
     data = json.loads(Path(path).read_text())
     if not isinstance(data, dict) or data.get("version") not in (REPLAY_VERSION, PAIRED_REPLAY_VERSION):
         raise ValueError(f"{path} is not a Lumen replay ({REPLAY_VERSION} or {PAIRED_REPLAY_VERSION})")
-    if "device_sha256" in data or device_file is not None:
+    if data.keys() & {"device_sha256", "wall_friction", "bend_stiffness"} or device_file is not None:
         from lumen.calibrated_device import load_device
+        from lumen.envs.tree_nav import WALL_FRICTION, WIRES
 
         params, sha = load_device(device_file) if device_file is not None else ({}, None)
+        if sha is None:
+            raise ValueError("missing device file for calibrated replay")
         _check_device(data, sha)
+        expected = {"wall_friction": params.get("wall_friction", WALL_FRICTION),
+                    "bend_stiffness": WIRES["micro"][1] * params.get("wire_scale", 1.)}
+        for key, value in expected.items():
+            if not _number(data.get(key)) or data[key] != value:
+                raise ValueError(f"recorded {key} does not match the device file")
         if (data["version"] == PAIRED_REPLAY_VERSION and "bore_friction" in params
                 and data.get("bore_friction") != params["bore_friction"]):
             raise ValueError("recorded bore friction does not match the device file")

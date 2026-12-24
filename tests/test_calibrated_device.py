@@ -92,7 +92,7 @@ def test_refuse_conflicts(flat, kwargs):
         TreeNavEnv(straight_tube(), device_file=flat, **kwargs)
 
 
-def test_factories_apply_fit_to_solver(device):
+def test_factories_apply_fit_to_solver(device, tmp_path):
     from lumen import cases
     from lumen.envs.tree_nav import WIRES
     from lumen.scan import pipeline
@@ -111,6 +111,11 @@ def test_factories_apply_fit_to_solver(device):
         assert ke[0] == pytest.approx(bend * 2.35)
         assert ke[env.wire_nodes - 3] == pytest.approx(bend)
     assert solver._bore_mu == params["bore_friction"]
+    from lumen.viewer import record
+
+    replay = record.record(env, lambda _: [0.] * 4, steps=2)
+    saved = record.save(replay, tmp_path / "paired.json")
+    assert record.verify_device(env, record.load(saved, device_file=device))
 
 @pytest.fixture
 def other(tmp_path, flat):
@@ -343,3 +348,36 @@ def test_missing_solver(tmp_path, monkeypatch, capsys):
     with pytest.raises(SystemExit):
         cli.calibrate_main(["--from-recording", str(tmp_path)])
     assert ".[solver]" in capsys.readouterr().err
+
+@pytest.mark.filterwarnings("ignore:Using defaults")
+def test_auto_before_device_file(flat, tmp_path, monkeypatch, capsys):
+    from lumen.agent import suite
+    from lumen.assets.procedural import straight_tube
+    from lumen.envs.tree_nav import TreeNavEnv
+
+    wide = straight_tube(radius=4.)
+    assert TreeNavEnv(wide, wire="auto").wire == "0.035"
+    with pytest.raises(ValueError, match="0.035"):
+        TreeNavEnv(wide, wire="auto", device_file=flat)
+    assert TreeNavEnv(wide, wire="auto", catheter="sl-10", device_file=flat).wire == "micro"
+    monkeypatch.setattr(suite, "run_scripted", lambda *a, **kw: pytest.fail("started batch"))
+    with pytest.raises(SystemExit):
+        cli.agent_main(["run", "--model", "scripted", "--tasks", "tof-right-ica", "neck-left-cca",
+                        "--out", str(tmp_path), "--device-file", str(flat)])
+    assert "neck-left-cca" in capsys.readouterr().err
+
+
+@pytest.mark.filterwarnings("ignore:Using defaults")
+def test_recorded_settings(flat, tmp_path):
+    from lumen.assets.procedural import straight_tube
+    from lumen.envs.tree_nav import TreeNavEnv
+    from lumen.viewer import record
+
+    env = TreeNavEnv(straight_tube(), device_file=flat)
+    run = record.record(env, steps=1)
+    for key in ("wall_friction", "bend_stiffness"):
+        assert run[key] == getattr(env, key)
+        for value in (True, None, run[key] * 0.95):
+            path = record.save(dict(run, **{key: value}), tmp_path / f"{key}-{value}.json")
+            with pytest.raises(ValueError, match=key):
+                record.load(path, device_file=flat)

@@ -332,25 +332,26 @@ class TreeNavEnv:
         self.device = device or detect_device()
         if catheter is not None:
             catheter = PairedDrive.resolve(catheter)
-        scale = 1.
-        if device_file is not None:
-            from dataclasses import replace
-            from lumen.calibrated_device import settings
-
-            if (wire not in ("auto", "micro") or draw_physics is not False or physics_seed is not None
-                    or bend_stiffness is not None or wall_friction != WALL_FRICTION):
-                raise ValueError("device_file requires micro or auto, without physics draws or overrides")
-            wire = "micro"
-            params, self.device_sha256 = settings(device_file, catheter is not None)
-            scale = params.get("wire_scale", 1.)
-            wall_friction = params.get("wall_friction", WALL_FRICTION)
-            if catheter is not None and "bore_friction" in params:
-                catheter = replace(catheter, bore_friction=params["bore_friction"])
         if wire == "auto":
             wire = pick_wire(self.tree, self.route)
             if (catheter is not None and device_radius_mm is None
                     and WIRES[wire][0] >= catheter.inner_radius_mm):
                 wire = "micro"  # the smaller preset; PairedDrive still checks the fit
+        scale = 1.
+        if device_file is not None:
+            from dataclasses import replace
+            from lumen.calibrated_device import settings
+
+            if wire != "micro":
+                raise ValueError(f"device_file requires a microwire, resolved wire is {wire!r}")
+            if (draw_physics is not False or physics_seed is not None
+                    or bend_stiffness is not None or wall_friction != WALL_FRICTION):
+                raise ValueError("device_file requires micro, without physics draws or overrides")
+            params, self.device_sha256 = settings(device_file, catheter is not None)
+            scale = params.get("wire_scale", 1.)
+            wall_friction = params.get("wall_friction", WALL_FRICTION)
+            if catheter is not None and "bore_friction" in params:
+                catheter = replace(catheter, bore_friction=params["bore_friction"])
         if wire not in WIRES:
             raise ValueError(f"wire must be 'auto' or one of {sorted(WIRES)}, not {wire!r}")
         self.wire = wire

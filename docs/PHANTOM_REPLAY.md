@@ -34,23 +34,26 @@ wall-probe demo.
 
 Open `view.html` to see the first moves. Omit `--catheter` for a wire alone.
 In Python, pass `device_file=fit_path` to `TreeNavEnv`, `cases.make_env` or
-`lumen.scan.pipeline.make_env`. A fit selects the graded `micro` wire even
-on automatic routes. It scales the whole stiffness profile and applies bore
-friction only with a catheter. Lumen lists unestimated settings that retain
+`lumen.scan.pipeline.make_env`. A fit requires the graded `micro` wire. If an
+automatic route selects the wider `0.035` wire, Lumen refuses the fit.
+For a microwire, the fit scales the whole stiffness profile. Bore friction
+applies only with a catheter. Lumen lists unestimated settings that retain
 their defaults. Leave physics draws and manual stiffness and wall friction
-overrides off. The fit does not apply to the `0.035` wire.
+overrides off.
 
 Keep the original file and use the same Lumen version. The loader checks
-the version and the JSON
-content hash, and replays require the exact file SHA-256. These checks detect
+the version and the JSON content hash. Replays require the exact file SHA-256
+and matching friction and stiffness. These checks detect
 changes, not who made the file. Pass `--device-file "$FIT"` again with
 `lumen view head-neck-cta --replay "$WORK/run.json" --out "$WORK/replay.html"`
 to display saved frames. To repeat the controls, build the same environment
 and call `record.verify_device(env, record.load(path, device_file=fit_path))`
 from `lumen.viewer.record` (import with `from lumen.viewer import record`).
-Use the same flag on `lumen agent run --model scripted` and `lumen agent verify`
-for local practice. The board excludes these episodes. The `pair-neck` task
-requires the wider wire, so leave it out of calibrated runs. In Python use `task.make_env(device_file=fit_path)`
+For local practice, pass the same flag to
+`lumen agent run --model scripted --tasks pair-left-m1` and `lumen agent verify`.
+Choose only microwire tasks.
+The default suite mixes both wire sizes. The board excludes calibrated runs.
+In Python use `task.make_env(device_file=fit_path)`
 with `Session` and `suite.verify(episode, device_file=fit_path)`.
 
 ## Sim-to-real status
