@@ -345,7 +345,7 @@ def evaluate(root, frozen_hash):
                               default=default_metrics["matched_xy_errors"],
                               fitted=metrics["matched_xy_errors"]))
     write(out / "complete.json", dict(plan=digest(plan), fit=frozen_hash, holdout=plan["holdout"]))
-    return fit, summaries
+    return fit, summaries, plan
 
 
 def calibrate_device(root):
@@ -356,8 +356,12 @@ def calibrate_device(root):
         raise ValueError("expected a fresh study without fit.json or evaluation")
     frozen = calibrate(root)
     print("Fit SHA-256:", frozen, flush=True)
-    fit, holdout = evaluate(root, frozen)
+    fit, holdout, plan = evaluate(root, frozen)
     device = dict(lumen_version=__version__, fit_sha256=frozen, fit=fit, holdout=holdout)
+    # Preserve optional plan fields so the loader can reconstruct the exact frozen digest.
+    extras = {k: v for k, v in plan.items() if k not in ("method", "calibration", "holdout")}
+    if extras:
+        device["plan_metadata"] = extras
     device["sha256"] = digest(device)
     # The extra dot cannot occur in a run ID.
     path = root / "evaluation" / "fitted.device.json"

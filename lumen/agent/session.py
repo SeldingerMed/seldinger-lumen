@@ -641,6 +641,11 @@ def verify_episode(episode: dict, task: AgentTask, env=None, *, device_file=None
     if errors:
         return {"ok": False, "errors": errors}
 
+    if resolved_stress is not None:
+        if frame_size is None:
+            return {"ok": False, "errors": ["stressed episode is missing frame_size"]}
+        if not isinstance(start_hash, str) or not start_hash:
+            return {"ok": False, "errors": ["stressed episode is missing start_image_sha256"]}
     if device_file is not None or "device_sha256" in episode or getattr(env, "device_sha256", None) is not None:
         from lumen.calibrated_device import check_binding, load_device
 
@@ -654,11 +659,7 @@ def verify_episode(episode: dict, task: AgentTask, env=None, *, device_file=None
             check_binding(episode, getattr(env, "device_sha256", None))
         except ValueError as exc:
             return {"ok": False, "errors": [str(exc)]}
-    if resolved_stress is not None and frame_size is None:
-        return {"ok": False, "errors": ["stressed episode is missing frame_size"]}
     if resolved_stress is not None or task.pair_route:
-        if resolved_stress and (not isinstance(start_hash, str) or not start_hash):
-            return {"ok": False, "errors": ["stressed episode is missing start_image_sha256"]}
         replay = Session(
             task,
             agent=str(episode.get("agent", "")),

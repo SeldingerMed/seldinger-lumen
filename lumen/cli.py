@@ -1284,10 +1284,12 @@ def calibrate_main(argv=None, prog=None) -> None:
                         help="instead fit plan.json and its runs, then write evaluation/fitted.device.json")
     args = parser.parse_args(argv)
     if args.from_recording is not None:
-        from lumen.experiments.phantom_replay import calibrate_device
-
         try:
+            from lumen.experiments.phantom_replay import calibrate_device
+
             print(calibrate_device(args.from_recording))
+        except ImportError as exc:
+            parser.error(f"--from-recording needs the solver: pip install -e '.[solver]' ({exc})")
         except (OSError, ValueError, RecursionError, OverflowError) as exc:
             parser.error(f"phantom calibration refused: {exc}")
         return

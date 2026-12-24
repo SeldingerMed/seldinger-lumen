@@ -386,7 +386,11 @@ def load(path: str | Path, *, device_file=None) -> dict:
     if "device_sha256" in data or device_file is not None:
         from lumen.calibrated_device import load_device
 
-        _check_device(data, load_device(device_file)[1] if device_file is not None else None)
+        params, sha = load_device(device_file) if device_file is not None else ({}, None)
+        _check_device(data, sha)
+        if (data["version"] == PAIRED_REPLAY_VERSION and "bore_friction" in params
+                and data.get("bore_friction") != params["bore_friction"]):
+            raise ValueError("recorded bore friction does not match the device file")
     elif data.keys() & {"physics", "physics_seed", "physics_ranges"}:
         _check_draw(data)
     frames = data.get("frames")

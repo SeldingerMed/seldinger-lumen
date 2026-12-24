@@ -11,7 +11,10 @@ from lumen.experiments.phantom_fit import synthetic_track
 
 def study(root, *, flat=False):
     pytest.importorskip("newton")
-    pr.write(root / "plan.json", dict(method=pr.METHOD, calibration=["a"], holdout=["b"]))
+    plan = dict(method=pr.METHOD, calibration=["a"], holdout=["b"])
+    if flat:
+        plan["description"] = "synthetic flat control"
+    pr.write(root / "plan.json", plan)
     if flat:
         a, b = pr.synthetic_run("a", "A", n=1), pr.synthetic_run("b", "B", "partial")
     else:
@@ -259,3 +262,84 @@ def test_incompatible_paired_task_before_run(flat, tmp_path, capsys, monkeypatch
         cli.agent_main(["run", "--model", "scripted", "--tasks", "pair-arch", "pair-neck",
                         "--out", str(tmp_path), "--device-file", str(flat)])
     assert "pair-neck" in capsys.readouterr().err
+
+@pytest.mark.parametrize("key,value", [("run_id", "c"), ("samples", 5.5), ("samples", 0),
+                                       ("samples", 3002), ("max_mm", -1), ("max_mm", 0)])
+def test_inconsistent_receipt(flat, tmp_path, key, value):
+    from lumen.calibrated_device import load_device
+
+    data = pr.read(flat)
+    data.pop("sha256")
+    result, = data["holdout"]
+    if key == "run_id":
+        result["source"][key] = value
+    elif key == "samples":
+        result[key] = value
+        if value == 0:
+            for arm in ("default", "fitted"):
+                for metric in result[arm].values():
+                    metric.update(count=0, mean_mm=None, max_mm=None)
+    else:
+        assert result["default"]["wire"]["mean_mm"] > 0
+        result["default"]["wire"][key] = value
+    data["sha256"] = pr.digest(data)
+    pr.write(tmp_path / "bad", data)
+    with pytest.raises(ValueError, match="device plan" if key == "run_id" else "device comparison"):
+        load_device(tmp_path / "bad")
+
+
+def test_bore_mismatch(flat, tmp_path):
+    from lumen.assets.procedural import straight_tube
+    from lumen.envs.tree_nav import TreeNavEnv
+    from lumen.viewer import record
+
+    data = pr.read(flat)
+    data.pop("sha256")
+    fit = data["fit"]
+    fit["parameters"]["bore_friction"] = 0.003
+    fit["identifiability"]["bore_friction"].update(status="identified", gap_mm2=1.)
+    data["fit_sha256"] = pr.digest(fit)
+    data["sha256"] = pr.digest(data)
+    path = tmp_path / "identified"
+    pr.write(path, data)
+    with pytest.warns(UserWarning, match="defaults.*wall_friction, wire_scale$"):
+        env = TreeNavEnv(straight_tube(), device_file=path, device="cpu", catheter="straight")
+    run = record.record(env, lambda _: [0.] * 4, steps=1)
+    assert run["bore_friction"] == 0.003
+    run["bore_friction"] = 0.1
+    saved = record.save(run, tmp_path / "changed.json")
+    with pytest.raises(ValueError, match="bore friction"):
+        record.load(saved, device_file=path)
+
+
+@pytest.mark.parametrize("size,field", [(None, "frame_size"), (384, "start_image_sha256")])
+def test_stress_before_factory(flat, size, field, monkeypatch):
+    from lumen.agent import suite
+    from lumen.agent.session import AgentTask, DSAStressParams, episode_digest
+
+    task = suite.SUITE[0]
+    extra: dict = dict(stress=DSAStressParams().to_dict(), frame_size=size, device_sha256=sha(flat))
+    ep = dict(task=task.name, protocol=suite.AGENT_PROTOCOL, actions=[], outcome={}, **extra,
+              digest=episode_digest(task.name, [], {}, **extra))
+    monkeypatch.setattr(AgentTask, "make_env", lambda *a, **kw: pytest.fail("started solver"))
+    assert f"missing {field}" in str(suite.verify(ep, device_file=flat)["errors"])
+
+
+def test_exclude_before_conversion():
+    from lumen.agent import suite
+
+    ranked = dict(agent="test", task=suite.SUITE[0].name, outcome=dict(progress=0.5))
+    bad = dict(ranked, device_sha256="0" * 64, outcome=dict(progress=10**400))
+    assert suite.score([bad, ranked]) == suite.score([ranked]) != []
+
+
+def test_missing_solver(tmp_path, monkeypatch, capsys):
+    import sys
+
+    pr.write(tmp_path / "plan.json", dict(method=pr.METHOD, calibration=["a"], holdout=["b"]))
+    pr.write(tmp_path / "a.json", pr.synthetic_run("a", "A", n=1))
+    pr.write(tmp_path / "b.json", pr.synthetic_run("b", "B", "partial"))
+    monkeypatch.setitem(sys.modules, "lumen.newton.sim", None)
+    with pytest.raises(SystemExit):
+        cli.calibrate_main(["--from-recording", str(tmp_path)])
+    assert ".[solver]" in capsys.readouterr().err
