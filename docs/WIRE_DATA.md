@@ -116,6 +116,32 @@ Both reset and step return the draw in `info["physics"]` and the seed in `info["
 | `bore_friction`, pair only | 0.003 to 0.1 | [Zhao et al. (2026)](https://doi.org/10.1299/jamdsm.2026jamdsm0014), Figs. 6 and 8a. Coated guidewire against PTFE: about 0.003 in heparinized saline at 0.2 mm/s and 0.015 N, about 0.1 in saline at 0.1 mm/s. These two conditions anchor a model interval, not the extrema of all tests or a measurement inside a specific catheter. |
 | `catheter_scale`, pair only | 0.296 to 1.296 | Qiu et al., Table 1: the five intermediate guides had distal EI of 8 to 35 N·mm², median 27. Lumen transfers their relative spread to each catheter, not their absolute stiffness. |
 
+### Which settings changed the result?
+
+The wire reached the target without exceeding the overlap limit on 26 of 45 routes at the fixed settings. Raising either wire stiffness or wall friction to the top of its range gave 29 safe reaches. Lowering wire stiffness left the count at 26 but changed which routes succeeded: two gained a safe reach and two lost one.
+
+With both devices, the fixed settings gave five safe reaches. The low and middle bore coefficients lost the same two routes. Both ends of the catheter stiffness range lost the same one route. The high bore coefficient (0.1) repeated the fixed setting and matched it on all 45 routes, including the unrounded peaks. All four parameters changed wall forces. These tests compare settings within each setup, not the performance of one device against two.
+
+| Setup | Setting | Safe reaches | Reaches | Median peak (N) | Largest peak (N) |
+|---|---|---:|---:|---:|---:|
+| Wire | Fixed | 26 | 27 | 2.4269 | 16.5526 |
+| Wire | Wall friction low | 28 | 28 | 2.4228 | 24.5418 |
+| Wire | Wall friction high | 29 | 29 | 2.5142 | 17.8112 |
+| Wire | Wire stiffness low | 26 | 26 | 2.6442 | 14.3203 |
+| Wire | Wire stiffness high | 29 | 29 | 3.4237 | 15.1282 |
+| Pair | Fixed | 5 | 5 | 3.7086 | 58.4011 |
+| Pair | Bore friction low | 3 | 3 | 2.0651 | 178.9909 |
+| Pair | Bore friction mid | 3 | 3 | 2.3683 | 60.7620 |
+| Pair | Bore friction high | 5 | 5 | 3.7086 | 58.4011 |
+| Pair | Catheter stiffness low | 4 | 4 | 3.3599 | 91.1048 |
+| Pair | Catheter stiffness high | 4 | 4 | 3.4726 | 87.2656 |
+
+Each row covers the 45 named targets in the five shipped scans. We ran `lumen.experiments.parameter_sweep.attempt` on CPU at `c662968`, once per target and setting. The wire used `FollowPolicy`. The pair used the `straight` catheter and the `alternate` two-hand script. Both used automatic guide placement and wire choice (31 micro, 14 larger), and ran to termination or 400 controls. Some targets were within reach on the first control. Reach means the wire met the environment's endpoint test, not that the catheter parked. A safe reach also required at most 0.3 mm of wall overlap throughout. This is a simulator score, not a clinical safety limit.
+
+For each target, run `base = attempt(case, target, paired)` first. Then use `attempt(case, target, paired, parameter, level, wire=base["wire"])` with the parameter name above and `level` set to `"low"` or `"high"` (the interval endpoints), or `"mid"` for bore friction (0.0515). All other parameters stay fixed. Count a refusal to seat both rods as a failed start, not as a zero force.
+
+Of 495 attempts, 488 started and none diverged. The bore check refused seven starts on two head and neck CTA targets: the aneurysm and the right middle cerebral artery. Force columns use the peak `wall_force_n` of each started run, including failed runs. That gives 44 peaks for low bore friction, 43 for middle bore friction and each catheter stiffness extreme, and 45 elsewhere. Restricting the paired comparison to the 43 targets that always started gives the same reach counts. The largest model force, 178.9909 N, came from a failed left infraclinoid carotid attempt on the head MRA with 4.27 mm of overlap and a bore stop. It is a solver result, not a measured device load.
+
 ## Modelling limits
 
 - Only the distal 30 mm of the wire is simulated. The hand drives its proximal end, so the shaft behind it is perfectly stiff and transmits push and twist without loss.
